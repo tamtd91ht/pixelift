@@ -1,0 +1,79 @@
+# Pixelift
+
+A Windows desktop photo editor (Tauri 2 + Rust, Vietnamese UI). Goal: photos that are vivid, real
+and natural. The quality bar is `.claude/rules/natural-look.md`; every decision serves it.
+
+## How it works
+
+**Claude is the director; the engine is the hands; other models are tools.**
+
+1. The user opens a photo and types an instruction ("tăng sáng", "ghép người ở ảnh 2 vào bên trái").
+2. Claude sees a downscaled view plus measured facts and returns a plan (structured output):
+   parametric **adjustments** (a recipe) and/or a **generative edit** prompt.
+3. Adjustments run locally in the Rust engine (linear light, deterministic, no GPU needed).
+4. A generative edit goes to a hosted image model (Gemini, OpenAI or BFL, the user's key). The
+   returned frame is never used whole: only the region the model changed is composited over the
+   original full-resolution pixels, with colour and grain matched.
+5. Without any key the app still works: manual sliders, offline "Tự động nâng cấp", export.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/pixelift-core` | Engine: decode (EXIF orientation, ICC to sRGB), ops, recipe, strip renderer, analysis and auto-plan, compositing, export, runtime probe |
+| `crates/pixelift-director` | Claude planner (`claude.rs`) and image providers (`providers.rs`), raw HTTP via `reqwest` |
+| `crates/pixelift-cli` | `pixelift-cli info / ops / auto / apply / composite / runtime` for testing the engine without a window |
+| `src-tauri` | Desktop shell: commands, document state, keys (Windows Credential Manager), assistant flow |
+| `src` | React + TypeScript UI. `src/lib/api.ts` is the only IPC gateway; `src/lib/mock.ts` runs the UI in a browser |
+| `prompts/director-system.md` | Claude's system prompt (compiled into the binary) |
+| `.claude/reference/` | Dated research: repo landscape, provider API contracts |
+
+## Commands
+
+```bash
+cargo test --workspace            # engine, director and app tests (no network)
+cargo fmt --all && cargo clippy --workspace --all-targets
+pnpm install && pnpm build        # type-check and bundle the UI
+pnpm dev                          # UI in a browser against the mock backend (port 1420)
+pnpm tauri dev                    # the real app with hot reload
+pnpm tauri build                  # installer: target/release/bundle/nsis/Pixelift_<ver>_x64-setup.exe
+cargo run -p pixelift-cli --release -- auto photo.jpg -o out.jpg --recipe-out out.json
+python .claude/skills/visual-qa/scripts/compare.py before.jpg after.jpg --out qa/
+```
+
+## Hard rules
+
+- The original file is never modified; export refuses to overwrite it. `workspace/in/` and
+  `tests/golden/` are write-protected by a hook.
+- All result pixels are computed in Rust, in linear light, f32. 8-bit exists only at decode and
+  export. Radii are relative to image size so preview and export match.
+- Every operation: pure and seeded, `strength` 0 returns the input exactly, safe to render in
+  strips, declared in `ops::schema()` (the one schema the UI and Claude both read).
+- A photo leaves the machine only when the user asks the assistant for something, and only as a
+  downscaled, metadata-free copy. API keys stay in the OS credential store on the Rust side.
+- No `unwrap`/`expect`/`panic!` in engine code. User-facing messages are Vietnamese.
+- Before changing Claude API code, load the `claude-api` skill. Before changing a provider call,
+  re-read `.claude/reference/provider-apis.md` and the provider's docs.
+- An image result is not done until before and after were looked at (`/visual-qa`).
+
+## Machines (runtime tiers)
+
+Detected at run time (`pixelift_core::runtime::probe`, and the SessionStart hook): T0 CPU only,
+T1 under ~5.5 GB VRAM (the GTX 1050 3 GB machine), T2, T3. The current engine is classical and
+runs the same on every tier. Local ONNX models (upscale, matting, face restoration) are phase 2:
+DirectML first, then CPU; CUDA is not available on the Pascal card with current ONNX Runtime.
+See `.claude/rules/runtime-tiers.md`.
+
+## Not built yet
+
+Crop/rotate, local masks and brushes for adjustments, heal, dehaze, skin tools, upscaling, RAW
+and HEIC input, 16-bit export, local ONNX models, batch. Add operations with `/add-edit-operation`
+and models with `/add-model`.
+
+## State of verification
+
+Engine and offline flows are tested and were checked visually on real photos. The Claude and
+provider calls are written from the documentation with offline request/response tests, but had
+not been run against the live services when written (no keys on the build machine). The first
+real call with each service is the real test; fix the contract in `.claude/reference/provider-apis.md`
+if a service disagrees.

@@ -1,0 +1,161 @@
+// Shapes shared with the Rust backend. Field names mirror the IPC contract exactly.
+
+export type ParamSpec = {
+  name: string;
+  label: string;
+  min: number;
+  max: number;
+  default: number;
+  step: number;
+};
+
+export type OpSpec = {
+  op: string;
+  label: string;
+  group: string;
+  description: string;
+  params: ParamSpec[];
+};
+
+export type Step = {
+  op: string;
+  params: Record<string, number>;
+  /** 0..1 */
+  strength: number;
+  enabled: boolean;
+  why?: string | null;
+};
+
+export type Recipe = {
+  version: 1;
+  intent?: string | null;
+  seed: number;
+  steps: Step[];
+};
+
+export type Stats = {
+  l_mean: number;
+  l_p1: number;
+  l_p50: number;
+  l_p99: number;
+  clip_highlights_pct: number;
+  clip_shadows_pct: number;
+  chroma_mean: number;
+  noise_sigma: number;
+  cast_a: number;
+  cast_b: number;
+};
+
+export type DocInfo = {
+  path: string;
+  file_name: string;
+  width: number;
+  height: number;
+  megapixels: number;
+  format: string;
+  bit_depth: number;
+  icc: string | null;
+  has_alpha: boolean;
+  exif: Record<string, string>;
+  preview_width: number;
+  preview_height: number;
+  stats: Stats;
+  /** Vietnamese sentences. */
+  hints: string[];
+  /** 0 = file as opened; +1 per generative edit. */
+  revision: number;
+};
+
+export type PlanSource = "auto" | "claude";
+
+export type PlanResult = {
+  recipe: Recipe;
+  summary: string;
+  cannot_fix: string[];
+  source: PlanSource;
+};
+
+export type Gpu = { name: string; vram_mb: number };
+
+export type RuntimeProfile = {
+  tier: "T0" | "T1" | "T2" | "T3";
+  tier_label: string;
+  gpus: Gpu[];
+  adapters: string[];
+  cpu: string;
+  cores: number;
+  ram_gb: number;
+  claude_key_set: boolean;
+  version: string;
+};
+
+export type ExportFormat = "jpeg" | "png" | "webp";
+
+export type ExportOptions = {
+  format: ExportFormat;
+  /** 1..100, JPEG only. */
+  quality: number;
+  long_edge: number | null;
+  keep_metadata: boolean;
+};
+
+export type ExportReport = {
+  path: string;
+  width: number;
+  height: number;
+  bytes: number;
+  millis: number;
+};
+
+export type ExportProgress = { done: number; total: number };
+
+/** A decoded preview frame: straight-alpha sRGB RGBA8. */
+export type PreviewImage = {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray<ArrayBuffer>;
+};
+
+/** A preview frame plus an offscreen canvas holding it, ready for drawImage. */
+export type PreviewFrame = PreviewImage & { canvas: HTMLCanvasElement };
+
+/** Summary of the last plan applied; the step list itself is derived from the live recipe. */
+export type PlanInfo = {
+  summary: string;
+  cannot_fix: string[];
+  source: PlanSource;
+};
+
+export type AssistantRequest = {
+  instruction: string;
+  reference_paths: string[];
+  /** PNG at preview pixel size; white = may change, black = keep. null = no mask. */
+  mask_png_base64: string | null;
+};
+
+export type AssistantResult = {
+  kind: "adjust" | "generate" | "both" | "none";
+  message: string;
+  plan: PlanResult | null;
+  info: DocInfo | null;
+  provider: string | null;
+  model: string | null;
+  changed_area_pct: number | null;
+};
+
+export type ProviderInfo = {
+  id: string;
+  label: string;
+  key_set: boolean;
+  model: string;
+  default_model: string;
+  note: string;
+  key_url: string;
+};
+
+export type AiSettings = {
+  claude: { key_set: boolean; model: string; default_model: string };
+  /** Id of the selected image provider. */
+  image_provider: string;
+  providers: ProviderInfo[];
+};

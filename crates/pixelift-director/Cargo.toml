@@ -1,0 +1,15 @@
+[package]
+name = "pixelift-director"
+description = "Claude as the director: plans edits, and calls hosted image models for generative ones"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pixelift-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["time"] }
+base64 = "0.22"

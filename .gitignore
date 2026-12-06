@@ -1,0 +1,26 @@
+# build output
+/target/
+/dist/
+node_modules/
+src-tauri/gen/
+src-tauri/icons/android/
+src-tauri/icons/ios/
+
+# user photos, model weights and scratch never go in the repo
+/workspace/
+/models/
+*.pixelift-tmp
+*.onnx
+*.safetensors
+
+# local environment and secrets
+.env
+.env.*
+*.pem
+*.key
+.venv/
+__pycache__/
+.claude/settings.local.json
+.codegraph/
+.DS_Store
+Thumbs.db

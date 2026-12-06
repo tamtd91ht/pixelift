@@ -1,0 +1,15 @@
+[package]
+name = "pixelift-core"
+description = "Pixelift image engine: linear-light, deterministic, recipe-driven photo editing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff", "bmp", "rayon"] }
+moxcms = "0.9"
+kamadak-exif = "0.6"
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

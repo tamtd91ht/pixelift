@@ -1,0 +1,23 @@
+[package]
+name = "pixelift"
+description = "Pixelift: chỉnh ảnh sống động, chân thực, tự nhiên với Claude làm đạo diễn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pixelift"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+pixelift-core.workspace = true
+pixelift-director.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+keyring = { version = "3", features = ["windows-native"] }
+base64 = "0.22"

@@ -1,0 +1,5 @@
+# For the diagnose / visual-qa / runtime-profile scripts under .claude/skills
+numpy
+pillow
+opencv-python-headless
+onnxruntime

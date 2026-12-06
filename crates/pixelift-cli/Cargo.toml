@@ -1,0 +1,14 @@
+[package]
+name = "pixelift-cli"
+description = "Command-line front end for the Pixelift engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pixelift-cli"
+path = "src/main.rs"
+
+[dependencies]
+pixelift-core.workspace = true
+serde_json.workspace = true
