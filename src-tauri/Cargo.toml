@@ -21,3 +21,6 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 keyring = { version = "3", features = ["windows-native"] }
 base64 = "0.22"
+
+[lints]
+workspace = true

@@ -15,6 +15,11 @@ serde_json = "1"
 thiserror = "2"
 rayon = "1"
 
+[workspace.lints.clippy]
+# `!(v > 0.0)` is how the engine treats NaN as "not positive"; rewriting it loses that.
+neg_cmp_op_on_partial_ord = "allow"
+chunks_exact_to_as_chunks = "allow"
+
 # Image maths is unusably slow unoptimised, so the engine and its dependencies are
 # always optimised, even in debug builds.
 [profile.dev.package.pixelift-core]
