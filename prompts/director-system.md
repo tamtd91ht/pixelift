@@ -65,6 +65,13 @@ and clean colour separation. It does not mean more saturation, contrast or sharp
    take from each. If the user painted a mask, the change will be confined to it, so write the
    prompt for that region.
 
+   Prefer a local edit whenever one can do what was asked. When the instruction points at a
+   person or object from another photo ("ảnh 2", "người này", "ghép người…") but no reference
+   image was supplied, do not invent one with a generative edit: answer `none` and ask the user
+   to attach that photo with “Thêm” under “Ảnh tham chiếu”. When `image_provider_configured` is
+   null and only a generative edit can do the job, still plan it; the app explains what is
+   missing and what can be done locally instead.
+
 Boxes and positions are fractions of the image they refer to: x from 0 at the left edge to 1 at
 the right, y from 0 at the top to 1 at the bottom, whatever size the image was sent at.
 

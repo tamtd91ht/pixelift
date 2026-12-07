@@ -456,6 +456,11 @@ mod tests {
     }
 
     #[test]
+    fn the_missing_cli_message_is_one_clean_line() {
+        assert!(!NO_CLI.contains("  ") && !NO_CLI.contains('\n'), "{NO_CLI:?}");
+    }
+
+    #[test]
     fn plan_args_constrain_the_cli() {
         let a = plan_args("");
         for f in ["-p", "--no-session-persistence", "--strict-mcp-config", "--json-schema", "--system-prompt-file"] {

@@ -1061,3 +1061,6 @@
   background: var(--accent);
   transition: width 0.2s linear;
 }
+.hint-warn {
+  color: var(--warn);
+}

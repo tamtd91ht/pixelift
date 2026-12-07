@@ -114,6 +114,9 @@ export function AssistantPanel(p: Props) {
   const busy = p.assistantBusy || p.autoBusy || p.aiUndoBusy || p.layerBusy || p.removeBusy;
   const canRun = !blocked && !busy && instruction.trim() !== "";
   const elapsedRemove = useElapsed(p.removeBusy);
+  // Inserting needs the photo the subject comes from.
+  const wantsInsert = /ghép|chèn|thêm (người|vật)|đưa .* vào|ảnh (2|hai|tham chiếu)/i.test(instruction);
+  const needsReference = wantsInsert && references.length === 0;
 
   const addReference = async () => {
     if (picking || references.length >= MAX_REFERENCES) return;
@@ -183,7 +186,12 @@ export function AssistantPanel(p: Props) {
                 Thêm
               </button>
             </div>
-            {references.length === 0 ? (
+            {needsReference ? (
+              <p className="small hint-warn" role="status">
+                Để ghép, hãy bấm “Thêm” và chọn ảnh có người hoặc vật cần ghép. Không có ảnh này, việc ghép phải nhờ model
+                sinh ảnh trực tuyến (cần khoá).
+              </p>
+            ) : references.length === 0 ? (
               <p className="muted small">Ví dụ: ảnh người cần ghép vào. Tối đa {MAX_REFERENCES} ảnh.</p>
             ) : (
               <ul className="reflist">

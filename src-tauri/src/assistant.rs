@@ -388,13 +388,19 @@ pub async fn assistant_request(
 
     // 3. Generative edit, when the plan needs invented pixels.
     if kind.generates() {
-        let outcome = match &provider_key {
-            None => Err(format!(
-                "Phần này cần sinh ảnh (ghép, thêm, xoá, đổi nền). Hãy nhập khoá của một dịch vụ tạo ảnh trong Cài đặt, ví dụ {}.",
-                spec.label
-            )),
-            Some(key) => generate(spec, key, &model_for(spec.id), &prompt, &base, mask, &refs, revision).await,
+        let Some(key) = &provider_key else {
+            // Not an error: Claude's answer stands, with what can be done instead.
+            // The adjustments of a "both" plan still apply.
+            result.kind = if result.plan.is_some() { "adjust" } else { "none" };
+            message += &format!(
+                "
+{}",
+                no_image_key_message(spec.label)
+            );
+            result.message = message.trim().to_string();
+            return Ok(result);
         };
+        let outcome = generate(spec, key, &model_for(spec.id), &prompt, &base, mask, &refs, revision).await;
         match outcome {
             Ok((raster, pct, note)) => {
                 let raster = Arc::new(raster);
@@ -434,6 +440,17 @@ pub async fn assistant_request(
     }
     result.message = message.trim().to_string();
     Ok(result)
+}
+
+/// Why a generative plan stopped, and what runs on this machine without any key.
+fn no_image_key_message(provider: &str) -> String {
+    let local = concat!(
+        "Phần này cần vẽ nội dung không có trong ảnh nào, việc chỉ model sinh ảnh trực tuyến làm được, ",
+        "nên chưa thực hiện. Không cần khoá, Pixelift làm được ngay trên máy: xoá vật hoặc người; ",
+        "ghép người hay vật từ một ảnh khác (bấm “Thêm” ở mục Ảnh tham chiếu); thay nền bằng nền của ",
+        "ảnh tham chiếu; làm mờ hoặc tách nền."
+    );
+    format!("{local} Nếu vẫn muốn vẽ nội dung mới, nhập khoá {provider} trong Cài đặt.")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -507,5 +524,13 @@ mod tests {
         assert_eq!(nearest_frame(4000, 3000, sizes), (1536, 1024));
         assert_eq!(nearest_frame(3000, 4000, sizes), (1024, 1536));
         assert_eq!(nearest_frame(2000, 2100, sizes), (1024, 1024));
+    }
+
+    #[test]
+    fn a_missing_image_key_points_at_what_runs_on_this_machine() {
+        let m = no_image_key_message("Google Gemini");
+        assert!(m.contains("Ảnh tham chiếu") && m.contains("xoá vật") && m.contains("Google Gemini"), "{m}");
+        assert!(!m.contains("(ghép, thêm, xoá, đổi nền)"), "removal no longer needs a key");
+        assert!(!m.contains("  ") && !m.contains('\n'), "one clean paragraph: {m:?}");
     }
 }
