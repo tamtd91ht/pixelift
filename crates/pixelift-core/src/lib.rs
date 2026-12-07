@@ -8,6 +8,9 @@
 //! - [`pipeline`]: rendering a recipe, whole or in memory-bounded strips
 //! - [`analyze`]: measurements, diagnosis hints and the offline auto-enhance planner
 //! - [`composite`]: blending a generative model's output back over the original pixels
+//! - [`matte`]: soft masks and refining a model's subject matte to the photo's edges
+//! - [`layer`]: placing a cut-out subject into a photo; new, blurred or transparent backgrounds
+//! - [`inpaint`]: the window a fill model sees and blending its answer back
 //! - [`export`]: writing files with profile and metadata
 //! - [`runtime`]: what the current machine can run
 
@@ -17,6 +20,9 @@ pub mod composite;
 pub mod error;
 pub mod export;
 pub mod filters;
+pub mod inpaint;
+pub mod layer;
+pub mod matte;
 pub mod ops;
 pub mod pipeline;
 pub mod recipe;

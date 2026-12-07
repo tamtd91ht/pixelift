@@ -200,6 +200,110 @@ impl Raster {
         Ok(Raster { w: tw, h: th, px: Pixels::Lin { planes, alpha } })
     }
 
+    /// The rectangle `x0..x1` × `y0..y1` as linear RGB planes plus straight alpha.
+    pub fn rect(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> (Planes, Option<Vec<f32>>) {
+        let (full, alpha) = self.region(y0, y1);
+        if x0 == 0 && x1 == self.w {
+            return (full, alpha);
+        }
+        let (w, rw, rows) = (self.w, x1 - x0, y1 - y0);
+        let mut out = Planes::new(rw, rows, Space::LinearRgb);
+        for (dst, src) in out.c.iter_mut().zip(&full.c) {
+            for y in 0..rows {
+                dst[y * rw..(y + 1) * rw].copy_from_slice(&src[y * w + x0..y * w + x1]);
+            }
+        }
+        let alpha = alpha.map(|a| {
+            let mut o = vec![0.0f32; rw * rows];
+            for y in 0..rows {
+                o[y * rw..(y + 1) * rw].copy_from_slice(&a[y * w + x0..y * w + x1]);
+            }
+            o
+        });
+        (out, alpha)
+    }
+
+    /// A copy in which the rectangle at (`x0`, `y0`) holds `planes` (linear RGB). Every pixel
+    /// outside the rectangle is identical to `self`. With `alpha`, the result carries an alpha
+    /// channel (added if `self` had none); without it, alpha is kept as it was. The pixel type is
+    /// kept: 8-bit stays 8-bit (rounded with seeded dither so smooth shadows do not band), 16-bit
+    /// stays 16-bit, float stays float.
+    pub fn with_rect(&self, x0: usize, y0: usize, planes: &Planes, alpha: Option<&[f32]>, seed: u32) -> Raster {
+        let (rw, rh) = (planes.w, planes.h);
+        let mut out = if alpha.is_some() { self.with_alpha_channel() } else { self.clone() };
+        let w = out.w;
+        let q8 = |v: f32, x: usize, y: usize| {
+            let d = crate::ops::dither_noise(x as u32, y as u32, seed);
+            (crate::color::encode_srgb(v) * 255.0 + 0.5 + d).clamp(0.0, 255.0) as u8 // pixelift-allow: truncating-cast +0.5 rounds
+        };
+        let q16 = |v: f32| (crate::color::encode_srgb(v) * 65535.0 + 0.5) as u16; // pixelift-allow: truncating-cast +0.5 rounds
+        match &mut out.px {
+            Pixels::U8 { data, ch } => {
+                let ch = *ch;
+                data.par_chunks_mut(w * ch).enumerate().skip(y0).take(rh).for_each(|(y, row)| {
+                    let ry = y - y0;
+                    for rx in 0..rw {
+                        let (x, i) = (x0 + rx, ry * rw + rx);
+                        let p = &mut row[x * ch..(x + 1) * ch];
+                        p[0] = q8(planes.c[0][i], x, y);
+                        p[1] = q8(planes.c[1][i], x, y.wrapping_add(7919));
+                        p[2] = q8(planes.c[2][i], x, y.wrapping_add(15_887));
+                        if let (Some(a), 4) = (alpha, ch) {
+                            p[3] = (a[i].clamp(0.0, 1.0) * 255.0 + 0.5) as u8; // pixelift-allow: truncating-cast +0.5 rounds
+                        }
+                    }
+                });
+            }
+            Pixels::U16 { data, ch } => {
+                let ch = *ch;
+                data.par_chunks_mut(w * ch).enumerate().skip(y0).take(rh).for_each(|(y, row)| {
+                    let ry = y - y0;
+                    for rx in 0..rw {
+                        let (x, i) = (x0 + rx, ry * rw + rx);
+                        let p = &mut row[x * ch..(x + 1) * ch];
+                        p[0] = q16(planes.c[0][i]);
+                        p[1] = q16(planes.c[1][i]);
+                        p[2] = q16(planes.c[2][i]);
+                        if let (Some(a), 4) = (alpha, ch) {
+                            p[3] = (a[i].clamp(0.0, 1.0) * 65535.0 + 0.5) as u16; // pixelift-allow: truncating-cast +0.5 rounds
+                        }
+                    }
+                });
+            }
+            Pixels::Lin { planes: dst, alpha: dst_alpha } => {
+                for y in 0..rh {
+                    let (d, s) = ((y0 + y) * w + x0, y * rw);
+                    for c in 0..3 {
+                        dst.c[c][d..d + rw].copy_from_slice(&planes.c[c][s..s + rw]);
+                    }
+                    if let (Some(a), Some(da)) = (alpha, dst_alpha.as_mut()) {
+                        da[d..d + rw].copy_from_slice(&a[s..s + rw]);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The same pixels with an alpha channel (opaque where there was none).
+    pub fn with_alpha_channel(&self) -> Raster {
+        if self.has_alpha() {
+            return self.clone();
+        }
+        let px = match &self.px {
+            Pixels::U8 { data, .. } => {
+                Pixels::U8 { data: data.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(), ch: 4 }
+            }
+            Pixels::U16 { data, .. } => {
+                Pixels::U16 { data: data.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 65535]).collect(), ch: 4 }
+            }
+            Pixels::Lin { planes, .. } => {
+                Pixels::Lin { planes: planes.clone(), alpha: Some(vec![1.0; self.w * self.h]) }
+            }
+        };
+        Raster { w: self.w, h: self.h, px }
+    }
+
     /// Fit inside `max_long` on the long edge, never enlarging.
     pub fn fitted(&self, max_long: usize) -> Result<Raster> {
         let long = self.long_edge();

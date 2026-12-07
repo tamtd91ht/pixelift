@@ -8,7 +8,9 @@ use std::process::ExitCode;
 
 use pixelift_core::analyze::{self, PlanResult};
 use pixelift_core::export::{ExportOptions, export};
-use pixelift_core::{Recipe, composite, ops, runtime, source};
+use pixelift_core::matte::{Mask, Rect};
+use pixelift_core::{Recipe, composite, layer, ops, runtime, source};
+use pixelift_models::tasks;
 use serde_json::json;
 
 const USAGE: &str = "\
@@ -21,6 +23,18 @@ USAGE:
   pixelift-cli apply <image> <recipe.json> -o <out>
   pixelift-cli composite <base> <generated> -o <out> [--mask <mask>]
   pixelift-cli runtime                           capability tier of this machine (JSON)
+
+LOCAL MODELS (installed under %LOCALAPPDATA%\\com.pixelift.app\\models, shared with the app):
+  pixelift-cli models                            installed models (JSON)
+  pixelift-cli models-get <id|all>               download and verify (matting, inpaint)
+  pixelift-cli matte <image> -o <mask.png> [--box x0,y0,x1,y1]
+  pixelift-cli cutout <image> -o <out.png>       subject on a transparent background
+  pixelift-cli insert <base> <reference> -o <out> [--box x0,y0,x1,y1] [--place k=v,...]
+        --box is the subject's box in the reference (fractions); --place sets the placement:
+        x, foot_y, height, flip, light_x, shadow, harmonize, ev, warmth
+  pixelift-cli remove <image> -o <out> (--mask <mask.png> | --box x0,y0,x1,y1)
+  pixelift-cli background <image> <new-background> -o <out> [--amount <harmonize 0-1>]
+  pixelift-cli blur-bg <image> -o <out> [--amount 0-1]
 
 OPTIONS (auto, apply, composite):
   -o, --out <file>        output file; the extension picks the format (jpg, png, webp)
@@ -38,6 +52,9 @@ struct Args {
     recipe_out: Option<PathBuf>,
     mask: Option<PathBuf>,
     keep_metadata: bool,
+    bbox: Option<[f32; 4]>,
+    place: Option<String>,
+    amount: Option<f32>,
 }
 
 fn parse(raw: Vec<String>) -> Result<Args, String> {
@@ -49,6 +66,9 @@ fn parse(raw: Vec<String>) -> Result<Args, String> {
         recipe_out: None,
         mask: None,
         keep_metadata: true,
+        bbox: None,
+        place: None,
+        amount: None,
     };
     let mut it = raw.into_iter();
     while let Some(arg) = it.next() {
@@ -65,6 +85,14 @@ fn parse(raw: Vec<String>) -> Result<Args, String> {
             "--recipe-out" => a.recipe_out = Some(value("--recipe-out")?.into()),
             "--mask" => a.mask = Some(value("--mask")?.into()),
             "--no-metadata" => a.keep_metadata = false,
+            "--box" => {
+                let v: Vec<f32> = value("--box")?.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                a.bbox = Some(v.try_into().map_err(|_| "--box needs x0,y0,x1,y1 (fractions 0-1)".to_string())?);
+            }
+            "--place" => a.place = Some(value("--place")?),
+            "--amount" => {
+                a.amount = Some(value("--amount")?.parse().map_err(|_| "--amount must be a number".to_string())?)
+            }
             s if s.starts_with('-') && s.len() > 1 => return Err(format!("unknown option {s}")),
             _ => a.positional.push(arg),
         }
@@ -153,9 +181,121 @@ fn run() -> Result<(), String> {
                 export(&src, &c.raster, &Recipe::neutral(1), &out, &options(&a, &out)?, |_, _| true).map_err(e)?;
             show(json!({ "export": report, "changed_area_pct": c.changed_area_pct, "note": c.note }));
         }
+        "models" => show(json!(models()?.status())),
+        "models-get" => {
+            let which = a.positional.first().cloned().ok_or("missing <id|all>")?;
+            let m = models()?;
+            for spec in pixelift_models::registry::ALL.iter().filter(|s| which == "all" || which == s.id) {
+                eprintln!("{}: {} MB", spec.label, spec.bytes / 1_000_000);
+                let mut last = 0u64;
+                m.download(spec, |done, total| {
+                    if done - last > 20_000_000 || done == total {
+                        eprintln!("  {} / {} MB", done / 1_000_000, total / 1_000_000);
+                        last = done;
+                    }
+                    true
+                })
+                .map_err(|x| x.to_string())?;
+                eprintln!("  verified");
+            }
+            show(json!(m.status()));
+        }
+        "matte" | "cutout" | "insert" | "remove" | "background" | "blur-bg" => {
+            let out = a.out.clone().ok_or("missing -o <out>")?;
+            let src = source::load(&pos(0, "image")?).map_err(e)?;
+            let m = models()?;
+            let me = |x: pixelift_models::Error| x.to_string();
+            let (w, h) = (src.raster.w, src.raster.h);
+            let t0 = std::time::Instant::now();
+            let (raster, note, device) = match cmd.as_str() {
+                "matte" => {
+                    let (mask, d) = match a.bbox {
+                        Some(b) => tasks::object_in_box(&m, &src.raster, Rect::from_fractions(b, w, h)),
+                        None => tasks::subject_of(&m, &src.raster),
+                    }
+                    .map_err(me)?;
+                    let data = mask
+                        .v
+                        .iter()
+                        .map(|&v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+                        .flat_map(|g| [g, g, g])
+                        .collect(); // pixelift-allow: truncating-cast +0.5 rounds
+                    let r = pixelift_core::source::Raster {
+                        w: mask.w,
+                        h: mask.h,
+                        px: pixelift_core::source::Pixels::U8 { data, ch: 3 },
+                    };
+                    (r, String::new(), d)
+                }
+                "cutout" => {
+                    let (r, d) = tasks::transparent_background(&m, &src.raster, 1).map_err(me)?;
+                    (r, String::new(), d)
+                }
+                "insert" => {
+                    let reference = source::load(&pos(1, "reference")?).map_err(e)?.raster;
+                    let bbox = a.bbox.map(|b| Rect::from_fractions(b, reference.w, reference.h));
+                    let (cut, d) = tasks::cut_subject(&m, &reference, bbox).map_err(me)?;
+                    let p = placement(a.place.as_deref().unwrap_or(""))?;
+                    let placed = layer::place(&src.raster, &cut, &p, 1).map_err(e)?;
+                    (placed.raster, placed.note, d)
+                }
+                "remove" => {
+                    let hole = match (&a.mask, a.bbox) {
+                        (Some(mp), _) => Mask::from_raster(&source::load(mp).map_err(e)?.raster),
+                        (None, Some(b)) => {
+                            tasks::removal_mask(&m, &src.raster, Rect::from_fractions(b, w, h)).map_err(me)?.0
+                        }
+                        (None, None) => return Err("remove needs --mask or --box".into()),
+                    };
+                    tasks::remove(&m, &src.raster, &hole, 1).map_err(me)?
+                }
+                "background" => {
+                    let bg = source::load(&pos(1, "new-background")?).map_err(e)?.raster;
+                    let (r, d) =
+                        tasks::replace_background(&m, &src.raster, &bg, a.amount.unwrap_or(0.6), 1).map_err(me)?;
+                    (r, String::new(), d)
+                }
+                _ => {
+                    let (r, d) = tasks::blur_background(&m, &src.raster, a.amount.unwrap_or(0.6), 1).map_err(me)?;
+                    (r, String::new(), d)
+                }
+            };
+            let secs = t0.elapsed().as_secs_f32();
+            let report =
+                export(&src, &raster, &Recipe::neutral(1), &out, &options(&a, &out)?, |_, _| true).map_err(e)?;
+            show(json!({ "export": report, "note": note, "device": device, "seconds": secs }));
+        }
         other => return Err(format!("unknown command '{other}'\n\n{USAGE}")),
     }
     Ok(())
+}
+
+fn models() -> Result<pixelift_models::Models, String> {
+    let base = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
+    let gpu = !runtime::probe().gpus.is_empty() && std::env::var_os("PIXELIFT_NO_GPU").is_none();
+    Ok(pixelift_models::Models::new(PathBuf::from(base).join("com.pixelift.app").join("models")).with_gpu(gpu))
+}
+
+/// `x=0.3,foot_y=0.9,height=0.5,flip=1` over the default placement.
+fn placement(spec: &str) -> Result<layer::Placement, String> {
+    let mut p = layer::Placement::default();
+    for kv in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let (k, v) = kv.split_once('=').ok_or_else(|| format!("--place: '{kv}' is not key=value"))?;
+        let f: f32 = v.trim().parse().map_err(|_| format!("--place: '{v}' is not a number"))?;
+        match k.trim() {
+            "x" => p.x = f,
+            "foot_y" => p.foot_y = f,
+            "height" => p.height = f,
+            "flip" => p.flip = f != 0.0,
+            "light_x" => p.light_x = f,
+            "shadow" => p.shadow = f,
+            "harmonize" => p.harmonize = f,
+            "ev" => p.ev = f,
+            "warmth" => p.warmth = f,
+            other => return Err(format!("--place: unknown key '{other}'")),
+        }
+    }
+    Ok(p.canonical())
 }
 
 fn main() -> ExitCode {

@@ -1,0 +1,18 @@
+[package]
+name = "pixelift-models"
+description = "Pixelift local models: registry, verified download, ONNX Runtime sessions (DirectML, then CPU)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pixelift-core.workspace = true
+# ONNX Runtime 1.31, linked statically; the DirectML build needs DirectML.dll next to the exe.
+ort = { version = "=2.0.0-rc.15", features = ["directml"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+sha2 = "0.10"
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
