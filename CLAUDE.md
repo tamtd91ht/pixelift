@@ -23,7 +23,7 @@ and natural. The quality bar is `.claude/rules/natural-look.md`; every decision 
 | `crates/pixelift-core` | Engine: decode (EXIF orientation, ICC to sRGB), ops, recipe, strip renderer, analysis and auto-plan, compositing, export, runtime probe |
 | `crates/pixelift-director` | Claude planner (`claude.rs`) and image providers (`providers.rs`), raw HTTP via `reqwest` |
 | `crates/pixelift-cli` | `pixelift-cli info / ops / auto / apply / composite / runtime` for testing the engine without a window |
-| `src-tauri` | Desktop shell: commands, document state, keys (Windows Credential Manager), assistant flow |
+| `src-tauri` | Desktop shell: commands, document state, keys (Windows Credential Manager), Claude Console sign-in through `ant` (`console.rs`), assistant flow |
 | `src` | React + TypeScript UI. `src/lib/api.ts` is the only IPC gateway; `src/lib/mock.ts` runs the UI in a browser |
 | `prompts/director-system.md` | Claude's system prompt (compiled into the binary) |
 | `.claude/reference/` | Dated research: repo landscape, provider API contracts |

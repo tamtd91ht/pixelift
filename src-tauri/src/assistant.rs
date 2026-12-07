@@ -202,7 +202,10 @@ pub async fn assistant_request(
     let settings = state.settings.lock().map_err(err)?.clone();
     let spec = chosen_provider(&settings);
     let provider_key = keys::get(spec.id);
-    let claude_key = keys::get("claude");
+    let claude_key = {
+        let s = settings.clone();
+        blocking(move || crate::claude_auth(&s)).await?
+    };
     if claude_key.is_none() && provider_key.is_none() {
         return Err("Chưa có khoá API. Mở Cài đặt để nhập khoá Claude (và khoá một dịch vụ tạo ảnh nếu muốn ghép, thêm, xoá vật thể).".into());
     }

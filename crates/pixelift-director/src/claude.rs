@@ -21,6 +21,24 @@ const API_VERSION: &str = "2026-10-21";
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 const SYSTEM_PROMPT: &str = include_str!("../../../prompts/director-system.md");
 
+/// How a request proves who is calling.
+#[derive(Clone)]
+pub enum Auth {
+    /// A Claude Console API key (`sk-ant-api…`), sent as `x-api-key`.
+    ApiKey(String),
+    /// A short-lived OAuth access token from a Claude Console sign-in (`ant auth login`), sent as
+    /// `Authorization: Bearer`.
+    Bearer(String),
+}
+
+impl Auth {
+    fn is_empty(&self) -> bool {
+        match self {
+            Auth::ApiKey(k) | Auth::Bearer(k) => k.trim().is_empty(),
+        }
+    }
+}
+
 /// Everything Claude is shown for one request.
 pub struct PlanInput<'a> {
     pub instruction: &'a str,
@@ -278,8 +296,8 @@ pub fn parse_response(body: &Value, instruction: &str, seed: u32) -> Result<Plan
 }
 
 /// Ask Claude for a plan. Takes 5 to 60 seconds.
-pub async fn plan(api_key: &str, model: &str, input: &PlanInput<'_>, seed: u32) -> Result<Plan> {
-    if api_key.trim().is_empty() {
+pub async fn plan(auth: &Auth, model: &str, input: &PlanInput<'_>, seed: u32) -> Result<Plan> {
+    if auth.is_empty() {
         return Err(Error::NoKey(SERVICE.into()));
     }
     let model = if model.trim().is_empty() { DEFAULT_MODEL } else { model.trim() };
@@ -292,9 +310,11 @@ pub async fn plan(api_key: &str, model: &str, input: &PlanInput<'_>, seed: u32) 
         if attempt > 0 {
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         }
-        let sent = client
-            .post(ENDPOINT)
-            .header("x-api-key", api_key.trim())
+        let req = match auth {
+            Auth::ApiKey(k) => client.post(ENDPOINT).header("x-api-key", k.trim()),
+            Auth::Bearer(t) => client.post(ENDPOINT).bearer_auth(t.trim()),
+        };
+        let sent = req
             .header("anthropic-version", API_VERSION)
             .header("anthropic-beta", FALLBACK_BETA)
             .json(&body)

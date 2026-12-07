@@ -12,6 +12,8 @@ import type {
   AiSettings,
   AssistantRequest,
   AssistantResult,
+  ClaudeAuth,
+  ConsoleStatus,
   DocInfo,
   ExportFormat,
   ExportOptions,
@@ -51,6 +53,11 @@ export interface Backend {
   setProviderKey(provider: string, key: string): Promise<void>;
   /** models is keyed by "claude" or provider id; an empty string means "use the default". */
   setAiOptions(imageProvider: string, models: Record<string, string>): Promise<void>;
+  setClaudeAuth(mode: ClaudeAuth): Promise<void>;
+  /** Runs `ant` to check the sign-in; can take a few seconds. */
+  claudeConsoleStatus(): Promise<ConsoleStatus>;
+  /** Opens a terminal window running `ant auth login`. */
+  claudeConsoleLogin(): Promise<void>;
   saveRecipe(path: string, recipe: Recipe): Promise<void>;
   loadRecipe(path: string): Promise<Recipe>;
 
@@ -94,6 +101,9 @@ const tauriBackend: Backend = {
   setProviderKey: (provider, key) => invoke<void>("set_provider_key", { provider, key }),
   setAiOptions: (imageProvider, models) =>
     invoke<void>("set_ai_options", { imageProvider, models }),
+  setClaudeAuth: (mode) => invoke<void>("set_claude_auth", { mode }),
+  claudeConsoleStatus: () => invoke<ConsoleStatus>("claude_console_status"),
+  claudeConsoleLogin: () => invoke<void>("claude_console_login"),
   saveRecipe: (path, recipe) => invoke<void>("save_recipe", { path, recipe }),
   loadRecipe: (path) => invoke<Recipe>("load_recipe", { path }),
 

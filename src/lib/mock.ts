@@ -621,6 +621,9 @@ export function createMockBackend(): Backend {
   const keys = new Set<string>();
   const models: Record<string, string> = {};
   let imageProvider = "mock-banana";
+  let claudeAuth: "key" | "console" = "key";
+  let consoleSignedIn = false;
+  const claudeReady = () => (claudeAuth === "console" ? consoleSignedIn : keys.has("claude"));
   const PROVIDERS = [
     {
       id: "mock-banana",
@@ -638,7 +641,13 @@ export function createMockBackend(): Backend {
     },
   ];
   const settings = (): AiSettings => ({
-    claude: { key_set: keys.has("claude"), model: models["claude"] ?? "", default_model: "claude-default" },
+    claude: {
+      key_set: claudeReady(),
+      api_key_saved: keys.has("claude"),
+      auth: claudeAuth,
+      model: models["claude"] ?? "",
+      default_model: "claude-default",
+    },
     image_provider: imageProvider,
     providers: PROVIDERS.map((p) => ({ ...p, key_set: keys.has(p.id), model: models[p.id] ?? "" })),
   });
@@ -662,7 +671,7 @@ export function createMockBackend(): Backend {
     cpu: "CPU giả lập",
     cores: navigator.hardwareConcurrency || 4,
     ram_gb: 16,
-    claude_key_set: keys.has("claude"),
+    claude_key_set: claudeReady(),
     version: "0.1.0-mock",
   });
 
@@ -755,7 +764,7 @@ export function createMockBackend(): Backend {
 
     async assistantRequest(request: AssistantRequest, recipe): Promise<AssistantResult> {
       const d = requireDoc();
-      const hasClaude = keys.has("claude");
+      const hasClaude = claudeReady();
       const hasImage = keys.has(imageProvider);
       if (!hasClaude && !hasImage) throw "Chưa có khoá API nào. Hãy thêm khoá trong phần Cài đặt.";
       const wish = request.instruction.trim();
@@ -889,6 +898,25 @@ export function createMockBackend(): Backend {
       if (!PROVIDERS.some((p) => p.id === provider)) throw `Không có nhà cung cấp "${provider}".`;
       imageProvider = provider;
       for (const [k, v] of Object.entries(newModels)) models[k] = v.trim();
+    },
+
+    async setClaudeAuth(mode) {
+      await delay(80);
+      claudeAuth = mode;
+    },
+
+    async claudeConsoleStatus() {
+      await delay(400);
+      return {
+        ant_path: "C:\mock\ant.exe",
+        signed_in: consoleSignedIn,
+        detail: consoleSignedIn ? "Đã đăng nhập Claude Console." : "Chưa đăng nhập Claude Console.",
+      };
+    },
+
+    async claudeConsoleLogin() {
+      await delay(200);
+      consoleSignedIn = true; // the mock pretends the browser sign-in succeeded
     },
 
     async saveRecipe(path, recipe) {

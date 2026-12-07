@@ -153,8 +153,20 @@ export type ProviderInfo = {
   key_url: string;
 };
 
+/** "key": Claude Console API key. "console": sign-in through Anthropic's `ant` CLI. */
+export type ClaudeAuth = "key" | "console";
+
+export type ConsoleStatus = { ant_path: string | null; signed_in: boolean; detail: string };
+
 export type AiSettings = {
-  claude: { key_set: boolean; model: string; default_model: string };
+  claude: {
+    /** Claude can be called (API key saved, or Console sign-in chosen and `ant` installed). */
+    key_set: boolean;
+    api_key_saved: boolean;
+    auth: ClaudeAuth;
+    model: string;
+    default_model: string;
+  };
   /** Id of the selected image provider. */
   image_provider: string;
   providers: ProviderInfo[];

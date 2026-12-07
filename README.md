@@ -31,6 +31,12 @@ Mở **Cài đặt** trong ứng dụng:
 | Claude (Anthropic) | Xem ảnh, lên kế hoạch chỉnh sửa | https://console.anthropic.com/ |
 | Google Gemini / OpenAI / Black Forest Labs (chọn một) | Ghép, thêm, xoá, đổi nền | xem liên kết trong Cài đặt |
 
+Thay cho khoá Claude, có thể chọn **Đăng nhập Claude Console**: cần công cụ `ant` của Anthropic
+(`go install github.com/anthropics/anthropic-cli/v2/cmd/ant@latest`, hoặc bản Windows tại
+https://github.com/anthropics/anthropic-cli/releases). Bấm "Đăng nhập", duyệt trong trình duyệt;
+Pixelift xin token mới từ `ant` trước mỗi yêu cầu. Token gói Claude Pro/Max (`sk-ant-oat…`) không
+dùng được cho ứng dụng này.
+
 Khoá được lưu trong Windows Credential Manager, không nằm trong tệp nào của ứng dụng. Ảnh chỉ
 được gửi đi khi bạn bấm gửi yêu cầu cho trợ lý, dưới dạng bản thu nhỏ đã bỏ metadata. Không có
 khoá, phần chỉnh tay, tự động nâng cấp và xuất ảnh vẫn dùng bình thường.

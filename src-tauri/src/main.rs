@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assistant;
+mod console;
 mod keys;
 
 use std::collections::BTreeMap;
@@ -44,6 +45,9 @@ pub struct Doc {
 pub struct Settings {
     #[serde(default)]
     pub image_provider: String,
+    /// How Claude requests authenticate: "key" (API key, the default) or "console" (`ant` sign-in).
+    #[serde(default)]
+    pub claude_auth: String,
     /// Model overrides keyed by "claude" or a provider id. Missing or empty means the default.
     #[serde(default)]
     pub models: BTreeMap<String, String>,
@@ -250,12 +254,18 @@ async fn runtime_profile(state: State<'_, AppState>) -> Result<RuntimeInfo, Stri
             state.runtime.get_or_init(|| p).clone()
         }
     };
-    Ok(RuntimeInfo { profile, claude_key_set: keys::is_set("claude"), version: env!("CARGO_PKG_VERSION") })
+    let ready = claude_ready(&*state.settings.lock().map_err(err)?);
+    Ok(RuntimeInfo { profile, claude_key_set: ready, version: env!("CARGO_PKG_VERSION") })
 }
 
 #[derive(Serialize)]
 struct ClaudeInfo {
+    /// Claude can be called: an API key is saved, or Console sign-in is chosen and `ant` exists.
     key_set: bool,
+    /// An API key is saved in the credential store.
+    api_key_saved: bool,
+    /// "key" or "console".
+    auth: &'static str,
     model: String,
     default_model: &'static str,
 }
@@ -278,6 +288,34 @@ struct AiSettings {
     providers: Vec<ProviderInfo>,
 }
 
+const OAUTH_TOKEN_PASTED: &str = concat!(
+    "Đây là token đăng nhập (OAuth), không phải khoá API. Claude API nhận khoá dạng sk-ant-api… ",
+    "tạo tại console.anthropic.com, hoặc chọn “Đăng nhập Claude Console” trong Cài đặt. ",
+    "Token của gói Claude Pro/Max chỉ dùng được trong Claude Code và các ứng dụng của Anthropic."
+);
+
+pub fn uses_console(settings: &Settings) -> bool {
+    settings.claude_auth == "console"
+}
+
+/// Whether Claude can be called, without running anything slow (the sign-in is checked on use).
+pub fn claude_ready(settings: &Settings) -> bool {
+    if uses_console(settings) { console::find_ant().is_some() } else { keys::is_set("claude") }
+}
+
+/// Credentials for one Claude request. Runs `ant` in console mode, so call it off the UI thread.
+pub fn claude_auth(settings: &Settings) -> Result<Option<claude::Auth>, String> {
+    if uses_console(settings) {
+        console::access_token().map(|t| Some(claude::Auth::Bearer(t)))
+    } else {
+        match keys::get("claude") {
+            // Saved by an earlier version, which accepted anything: never send it as a key.
+            Some(k) if k.starts_with("sk-ant-oat") => Err(format!("{OAUTH_TOKEN_PASTED} Hãy xoá token đã lưu.")),
+            other => Ok(other.map(claude::Auth::ApiKey)),
+        }
+    }
+}
+
 /// The provider to use: the saved choice, else the first one that has a key, else the first.
 pub fn chosen_provider(settings: &Settings) -> &'static providers::ProviderSpec {
     let reg = providers::registry();
@@ -290,7 +328,9 @@ fn ai_settings(state: State<'_, AppState>) -> Result<AiSettings, String> {
     let model = |id: &str| s.models.get(id).cloned().unwrap_or_default();
     Ok(AiSettings {
         claude: ClaudeInfo {
-            key_set: keys::is_set("claude"),
+            key_set: claude_ready(&s),
+            api_key_saved: keys::is_set("claude"),
+            auth: if uses_console(&s) { "console" } else { "key" },
             model: model("claude"),
             default_model: claude::DEFAULT_MODEL,
         },
@@ -319,7 +359,41 @@ fn set_provider_key(provider: String, key: String) -> Result<(), String> {
     if !known_service(&provider) {
         return Err(format!("Dịch vụ không được hỗ trợ: {provider}"));
     }
-    keys::set(&provider, key.trim())
+    let key = key.trim();
+    if provider == "claude" && key.starts_with("sk-ant-oat") {
+        return Err(OAUTH_TOKEN_PASTED.into());
+    }
+    keys::set(&provider, key)
+}
+
+fn save_settings(state: &AppState, s: &Settings) -> Result<(), String> {
+    if let Some(path) = state.settings_path.get() {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(err)?;
+        }
+        std::fs::write(path, serde_json::to_vec_pretty(s).map_err(err)?).map_err(err)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_claude_auth(mode: String, state: State<'_, AppState>) -> Result<(), String> {
+    if mode != "key" && mode != "console" {
+        return Err(format!("Cách đăng nhập không hợp lệ: {mode}"));
+    }
+    let mut s = state.settings.lock().map_err(err)?;
+    s.claude_auth = mode;
+    save_settings(&state, &s)
+}
+
+#[tauri::command]
+async fn claude_console_status() -> Result<console::ConsoleStatus, String> {
+    blocking(|| Ok(console::status())).await
+}
+
+#[tauri::command]
+fn claude_console_login() -> Result<(), String> {
+    console::open_login()
 }
 
 #[tauri::command]
@@ -338,13 +412,7 @@ fn set_ai_options(
         .map(|(k, v)| (k, v.trim().to_string()))
         .filter(|(k, v)| known_service(k) && !v.is_empty() && v.len() < 100)
         .collect();
-    if let Some(path) = state.settings_path.get() {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(err)?;
-        }
-        std::fs::write(path, serde_json::to_vec_pretty(&*s).map_err(err)?).map_err(err)?;
-    }
-    Ok(())
+    save_settings(&state, &s)
 }
 
 fn recipe_path(path: &str) -> Result<&Path, String> {
@@ -404,6 +472,9 @@ fn main() {
             ai_settings,
             set_provider_key,
             set_ai_options,
+            set_claude_auth,
+            claude_console_status,
+            claude_console_login,
             save_recipe,
             load_recipe,
         ])

@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Backend } from "../lib/api";
 import { errorMessage } from "../lib/format";
-import type { AiSettings, RuntimeProfile } from "../lib/types";
+import type { AiSettings, ClaudeAuth, ConsoleStatus, RuntimeProfile } from "../lib/types";
 import { Modal } from "./Modal";
 
 type Props = {
@@ -61,6 +61,77 @@ function KeyRow({ id, name, keySet, busy, onSave, onClear }: KeyRowProps) {
           Xoá
         </button>
       </div>
+    </div>
+  );
+}
+
+type ConsoleProps = {
+  backend: Backend;
+  busy: boolean;
+  onChanged: () => Promise<void>;
+};
+
+/** Sign-in with a Claude Console account through Anthropic's `ant` CLI. */
+function ConsoleSignIn({ backend, busy, onChanged }: ConsoleProps) {
+  const [status, setStatus] = useState<ConsoleStatus | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+
+  const check = async () => {
+    setChecking(true);
+    try {
+      const s = await backend.claudeConsoleStatus();
+      setStatus(s);
+      if (s.signed_in) setWaiting(false);
+      await onChanged();
+    } catch (e) {
+      setStatus({ ant_path: null, signed_in: false, detail: errorMessage(e) });
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  useEffect(() => {
+    void check();
+    // Checked once when the panel opens; the user re-checks with the button.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const login = async () => {
+    try {
+      await backend.claudeConsoleLogin();
+      setWaiting(true);
+    } catch (e) {
+      setStatus({ ant_path: status?.ant_path ?? null, signed_in: false, detail: errorMessage(e) });
+    }
+  };
+
+  return (
+    <div className="keyrow">
+      <div className="form-row">
+        <span>Đăng nhập Claude Console</span>
+        <span className={`status${status?.signed_in ? " status--ok" : ""}`}>
+          {checking ? "Đang kiểm tra…" : status?.signed_in ? "Đã đăng nhập" : "Chưa đăng nhập"}
+        </span>
+      </div>
+      {status && !status.signed_in && <p className="muted small">{status.detail}</p>}
+      {waiting && !status?.signed_in && (
+        <p className="small">
+          Một cửa sổ dòng lệnh vừa mở: hãy duyệt đăng nhập trong trình duyệt, rồi bấm “Kiểm tra lại”.
+        </p>
+      )}
+      <div className="keyrow__controls">
+        <button type="button" className="btn btn--primary" disabled={busy || checking || !status?.ant_path} onClick={() => void login()}>
+          {status?.signed_in ? "Đăng nhập lại" : "Đăng nhập"}
+        </button>
+        <button type="button" className="btn" disabled={busy || checking} onClick={() => void check()}>
+          Kiểm tra lại
+        </button>
+      </div>
+      <p className="muted small">
+        Dùng tài khoản Claude Console (platform.claude.com), tính phí theo lượng dùng của tổ chức đó. Pixelift xin token mới từ
+        công cụ “ant” của Anthropic trước mỗi yêu cầu và không lưu token. Gói Claude Pro/Max không dùng được ở đây.
+      </p>
     </div>
   );
 }
@@ -156,14 +227,39 @@ export function SettingsDialog({ backend, profile, ai, onReload, uploadAllowed, 
           <section className="form-block">
             <h3 className="form-legend">Claude (đạo diễn)</h3>
             <p className="muted small">Nhìn ảnh, chẩn đoán và lập kế hoạch chỉnh sửa. Ảnh xem trước được gửi tới Anthropic.</p>
-            <KeyRow
-              id="claude"
-              name="Claude"
-              keySet={ai.claude.key_set}
-              busy={isBusy}
-              onSave={(key) => act("key-claude", "Đã lưu khoá Claude.", () => backend.setProviderKey("claude", key))}
-              onClear={() => act("key-claude", "Đã xoá khoá Claude.", () => backend.setProviderKey("claude", ""))}
-            />
+            <div role="radiogroup" aria-label="Cách kết nối Claude" className="form-row form-row--stack">
+              {(
+                [
+                  ["key", "Khoá API (sk-ant-api…)"],
+                  ["console", "Đăng nhập Claude Console, không cần khoá"],
+                ] as [ClaudeAuth, string][]
+              ).map(([mode, label]) => (
+                <label key={mode} className="check">
+                  <input
+                    type="radio"
+                    name="claude-auth"
+                    checked={ai.claude.auth === mode}
+                    disabled={isBusy}
+                    onChange={() =>
+                      void act("claude-auth", "Đã đổi cách kết nối Claude.", () => backend.setClaudeAuth(mode))
+                    }
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+            {ai.claude.auth === "key" ? (
+              <KeyRow
+                id="claude"
+                name="Claude"
+                keySet={ai.claude.api_key_saved}
+                busy={isBusy}
+                onSave={(key) => act("key-claude", "Đã lưu khoá Claude.", () => backend.setProviderKey("claude", key))}
+                onClear={() => act("key-claude", "Đã xoá khoá Claude.", () => backend.setProviderKey("claude", ""))}
+              />
+            ) : (
+              <ConsoleSignIn backend={backend} busy={isBusy} onChanged={onReload} />
+            )}
             <div className="form-row form-row--stack">
               <label htmlFor="model-claude">Model</label>
               <input
