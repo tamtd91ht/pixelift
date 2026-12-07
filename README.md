@@ -12,7 +12,8 @@ Claude xem ảnh và lên kế hoạch, engine Rust thực hiện chính xác ng
     chạy trên máy** thực hiện (tách chủ thể BiRefNet, lấp vùng xoá MI-GAN rồi dựng lại từng điểm ảnh
     từ kết cấu thật của chính ảnh). Người được ghép khớp ánh sáng, màu, hạt và có bóng đổ; Claude
     xem lại kết quả và chỉnh vị trí nếu cần. Sau khi ghép vẫn kéo thanh trượt để dời, đổi cỡ, hướng
-    sáng, bóng.
+    sáng, bóng. Sau khi làm mờ nền có thanh trượt **Độ mờ nền** để chỉnh mạnh nhẹ ngay, không chạy
+    lại model.
   - Tô lên vật rồi bấm **Xoá vùng đã tô (trên máy)**: xoá không cần Claude, ảnh không rời máy.
   - Nội dung hoàn toàn mới (thêm một vật không có ở ảnh nào) dùng model tạo ảnh trực tuyến nếu
     có khoá; Pixelift chỉ ghép **vùng thay đổi** vào ảnh gốc, khớp màu và hạt.

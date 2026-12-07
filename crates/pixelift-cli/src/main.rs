@@ -256,7 +256,7 @@ fn run() -> Result<(), String> {
                     (r, String::new(), d)
                 }
                 _ => {
-                    let (r, d) = tasks::blur_background(&m, &src.raster, a.amount.unwrap_or(0.6), 1).map_err(me)?;
+                    let (r, _, d) = tasks::blur_background(&m, &src.raster, a.amount.unwrap_or(0.6), 1).map_err(me)?;
                     (r, String::new(), d)
                 }
             };

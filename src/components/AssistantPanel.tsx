@@ -29,6 +29,7 @@ import type {
   PreviewImage,
   Recipe,
 } from "../lib/types";
+import { BlurControls } from "./BlurControls";
 import { LayerControls } from "./LayerControls";
 import { Histogram } from "./Histogram";
 import { Slider } from "./Slider";
@@ -117,6 +118,8 @@ type Props = {
   stage: string | null;
   /** The subject inserted last, while it can still be moved. */
   layer: Placement | null;
+  /** Amount of the last background blur, while it can still be changed. */
+  blur: number | null;
   layerBusy: boolean;
   removeBusy: boolean;
   plan: PlanInfo | null;
@@ -129,6 +132,7 @@ type Props = {
   onBrushErase: (erase: boolean) => void;
   onClearMask: () => void;
   onPlaceLayer: (placement: Placement) => void;
+  onBlur: (amount: number) => void;
   onRemovePainted: () => void;
   onRun: (instruction: string, referencePaths: string[]) => void;
   onClearThread: () => void;
@@ -513,15 +517,18 @@ export function AssistantPanel(p: Props) {
           </button>
         </section>
 
-        {(p.layer || info.revision > 0) && (
+        {(p.layer || p.blur != null || info.ai_edits > 0) && (
           <section className="section" aria-label="Kết quả trợ lý">
+            {p.blur != null && (
+              <BlurControls amount={p.blur} busy={p.layerBusy} disabled={busy && !p.layerBusy} onChange={p.onBlur} />
+            )}
             {p.layer && (
               <LayerControls placement={p.layer} busy={p.layerBusy} disabled={busy && !p.layerBusy} onPlace={p.onPlaceLayer} />
             )}
-            {info.revision > 0 && (
+            {info.ai_edits > 0 && (
               <div className="notice notice--neutral">
                 <p>
-                  Ảnh nền đã qua {info.revision} lần chỉnh sửa bằng AI. Các lần này không nằm trong Hoàn tác/Làm lại của thanh
+                  Ảnh nền đã qua {info.ai_edits} lần chỉnh sửa bằng AI. Các lần này không nằm trong Hoàn tác/Làm lại của thanh
                   trượt; “Trước” vẫn là ảnh gốc.
                 </p>
                 <button type="button" className="btn btn--small" onClick={p.onAiUndo} disabled={busy}>

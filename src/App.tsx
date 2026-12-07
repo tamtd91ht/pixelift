@@ -120,6 +120,7 @@ export function App() {
     [setThread],
   );
   const [layer, setLayer] = useState<Placement | null>(null);
+  const [blur, setBlur] = useState<number | null>(null);
   const [stage, setStage] = useState<string | null>(null);
   const history = useHistory();
   const recipe = history.recipe;
@@ -208,6 +209,7 @@ export function App() {
         setPlan(null);
         setThread([]);
         setLayer(null);
+        setBlur(null);
         setBrushOn(false);
         setBrushErase(false);
         resetMask(info);
@@ -361,6 +363,7 @@ export function App() {
         });
         // Any change to the base ends the last insert's editability; a new insert brings its own.
         if (result.info || result.layer) setLayer(result.layer);
+        if (result.info) setBlur(result.blur);
         if (result.info) replaceBase(d.id, result.info);
         if (result.plan) applyPlan(result.plan);
       } catch (e) {
@@ -384,6 +387,7 @@ export function App() {
       if (docRef.current?.id !== d.id) return;
       replaceBase(d.id, info);
       setLayer(null);
+      setBlur(null);
       addTurn({ role: "note", text: "Đã hoàn tác lần chỉnh sửa AI gần nhất." });
     } catch (e) {
       fail(e);
@@ -423,6 +427,37 @@ export function App() {
     [backend, layerBusy, replaceBase, fail],
   );
 
+  // Re-blurring the background: the newest amount wins, older ones are skipped.
+  const pendingBlur = useRef<number | null>(null);
+  const changeBlur = useCallback(
+    async (amount: number) => {
+      const d = docRef.current;
+      if (!backend || !d) return;
+      if (pendingBlur.current !== null || layerBusy) {
+        pendingBlur.current = amount;
+        return;
+      }
+      setLayerBusy(true);
+      let next: number | null = amount;
+      try {
+        while (next !== null) {
+          pendingBlur.current = null;
+          const result = await backend.setBackgroundBlur(next);
+          if (docRef.current?.id !== d.id) return;
+          replaceBase(d.id, result.info);
+          setBlur(result.amount);
+          next = pendingBlur.current;
+        }
+      } catch (e) {
+        fail(e);
+      } finally {
+        pendingBlur.current = null;
+        setLayerBusy(false);
+      }
+    },
+    [backend, layerBusy, replaceBase, fail],
+  );
+
   const removePainted = useCallback(async () => {
     const d = docRef.current;
     const png = mask ? maskToPngBase64(mask) : null;
@@ -437,6 +472,7 @@ export function App() {
       if (docRef.current?.id !== d.id) return;
       replaceBase(d.id, result.info);
       setLayer(null);
+      setBlur(null);
       addTurn({ role: "assistant", text: result.message, kind: "local", ranLocally: true });
     } catch (e) {
       if (docRef.current?.id === d.id) {
@@ -658,6 +694,7 @@ export function App() {
             thread={thread}
             stage={stage}
             layer={layer}
+            blur={blur}
             layerBusy={layerBusy}
             removeBusy={removeBusy}
             plan={plan}
@@ -670,6 +707,7 @@ export function App() {
             onBrushErase={setBrushErase}
             onClearMask={onClearMask}
             onPlaceLayer={(pl) => void placeLayer(pl)}
+            onBlur={(a) => void changeBlur(a)}
             onRemovePainted={() => void removePainted()}
             onRun={(text, refs) => void runAssistant(text, refs)}
             onClearThread={() => setThread([])}

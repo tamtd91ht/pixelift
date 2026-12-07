@@ -54,6 +54,8 @@ pub struct AssistantResult {
     needs_models: Vec<String>,
     /// Set after a subject was inserted: its placement, which `place_layer` can change.
     layer: Option<SubjectPlacement>,
+    /// Set after the background was blurred: the amount (0–1), which `set_background_blur` can change.
+    blur: Option<f32>,
     /// Where the local models ran ("CPU" or "DirectML").
     device: Option<String>,
     /// What the reply asks the user for, so the UI can offer the action: "reference_image",
@@ -322,6 +324,7 @@ pub async fn assistant_request(
         changed_area_pct: None,
         needs_models: Vec::new(),
         layer: None,
+        blur: None,
         device: None,
         asks: plan
             .as_ref()
@@ -366,7 +369,11 @@ pub async fn assistant_request(
                 o.layer = Some((under, cut, p));
             }
             stage("Đang hoàn tất…");
-            let layer = o.layer.take();
+            let layer = match (o.layer.take(), o.blur.take()) {
+                (Some((under, cutout, placement)), _) => Some((under, local::LayerKind::Subject { cutout, placement })),
+                (None, Some((matte, amount))) => Some((b.clone(), local::LayerKind::Blur { matte, amount, seed })),
+                (None, None) => None,
+            };
             Ok((local::prepare_base(o.raster)?, o.note, o.device, layer, said))
         })
         .await;
@@ -378,9 +385,12 @@ pub async fn assistant_request(
                     return Err("Ảnh đã thay đổi trong lúc chờ nên kết quả không được áp dụng.".into());
                 }
                 local::commit_base(doc, prepared);
-                if let Some((under, cutout, placement)) = layer {
-                    doc.layer = Some(local::Layer { under, cutout, placement, revision: doc.revision });
-                    result.layer = Some(placement);
+                if let Some((under, kind)) = layer {
+                    match &kind {
+                        local::LayerKind::Subject { placement, .. } => result.layer = Some(*placement),
+                        local::LayerKind::Blur { amount, .. } => result.blur = Some(*amount),
+                    }
+                    doc.layer = Some(local::Layer { under, kind, revision: doc.revision });
                 }
                 result.info = Some(doc_info(doc));
                 result.device = Some(device.to_string());
@@ -436,6 +446,7 @@ pub async fn assistant_request(
                 doc.proxy = Arc::new(new_proxy);
                 doc.analysis = new_analysis;
                 doc.revision += 1;
+                doc.ai_edits += 1;
                 doc.layer = None;
                 result.info = Some(doc_info(doc));
                 result.provider = Some(spec.label.to_string());

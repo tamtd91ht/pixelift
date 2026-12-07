@@ -692,7 +692,7 @@ export function createMockBackend(): Backend {
   });
   const refreshInfo = (d: MockDoc): DocInfo => {
     const { has_alpha, ...stats } = measure(d.base);
-    d.info = { ...d.info, has_alpha, stats, hints: hintsFor(stats), revision: d.undo.length };
+    d.info = { ...d.info, has_alpha, stats, hints: hintsFor(stats), revision: (d.info.revision ?? 0) + 1, ai_edits: d.undo.length };
     return structuredClone(d.info);
   };
   const progressListeners = new Set<(p: ExportProgress) => void>();
@@ -782,6 +782,7 @@ export function createMockBackend(): Backend {
         stats,
         hints: hintsFor(stats),
         revision: 0,
+        ai_edits: 0,
       };
       doc = { info, original, base: original, undo: [] };
       return structuredClone(info);
@@ -826,6 +827,7 @@ export function createMockBackend(): Backend {
             changed_area_pct: null,
             needs_models: [],
             layer: null,
+            blur: null,
             device: null,
             asks: [],
           };
@@ -858,6 +860,7 @@ export function createMockBackend(): Backend {
           changed_area_pct: null,
           needs_models: [],
           layer: null,
+          blur: null,
           device: null,
           asks: [],
         };
@@ -877,6 +880,7 @@ export function createMockBackend(): Backend {
           changed_area_pct: null,
           needs_models: [],
           layer: null,
+          blur: null,
           device: null,
           asks: ["reference_image"],
         };
@@ -884,6 +888,7 @@ export function createMockBackend(): Backend {
 
       if (/xoá|xóa|ghép|nền|phông/i.test(wish) || request.reference_paths.length > 0) {
         const isInsert = /ghép/i.test(wish);
+        const isBlur = /làm mờ/i.test(wish);
         const missing = MOCK_MODELS.filter((m) => !installed.has(m.id) && (m.id === "matting" || /xoá|xóa/i.test(wish))).map(
           (m) => m.id,
         );
@@ -898,6 +903,7 @@ export function createMockBackend(): Backend {
             changed_area_pct: null,
             needs_models: missing,
             layer: null,
+            blur: null,
             device: null,
             asks: ["models"],
           };
@@ -923,6 +929,7 @@ export function createMockBackend(): Backend {
           changed_area_pct: null,
           needs_models: [],
           layer: isInsert ? { ...DEFAULT_PLACEMENT, x: 0.28 } : null,
+          blur: isBlur ? 0.6 : null,
           device: "CPU",
           asks: [],
         };
@@ -939,6 +946,7 @@ export function createMockBackend(): Backend {
           changed_area_pct: null,
           needs_models: [],
           layer: null,
+          blur: null,
           device: null,
           asks: ["image_key"],
         };
@@ -961,6 +969,7 @@ export function createMockBackend(): Backend {
         changed_area_pct: gen.changedPct,
         needs_models: [],
         layer: null,
+        blur: null,
         device: null,
         asks: [],
       };
@@ -1001,6 +1010,12 @@ export function createMockBackend(): Backend {
       const d = requireDoc();
       await delay(400);
       return { info: refreshInfo(d), placement, note: "(Giả lập) Đã ghép lại chủ thể." };
+    },
+
+    async setBackgroundBlur(amount) {
+      const d = requireDoc();
+      await delay(300);
+      return { info: refreshInfo(d), amount: Math.min(1, Math.max(0, amount)) };
     },
 
     async removePainted(maskPngBase64) {

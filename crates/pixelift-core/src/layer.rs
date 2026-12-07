@@ -659,4 +659,44 @@ mod tests {
         assert_eq!(data[(60 * 60 + 2) * 4 + 3], 0, "background transparent");
         assert_eq!(data[(60 * 60 + 30) * 4 + 3], 255, "subject opaque");
     }
+
+    #[test]
+    fn the_blur_amount_can_be_changed_from_the_same_matte() {
+        // A striped background, so the amount of blur shows as how much the stripes fade.
+        let (w, h) = (160usize, 120usize);
+        let inside = |x: usize, y: usize| (60..100).contains(&x) && (20..110).contains(&y);
+        let src = raster(w, h, |x, y| {
+            if inside(x, y) {
+                [200, 40, 30]
+            } else if (x / 4) % 2 == 0 {
+                [230, 230, 230]
+            } else {
+                [30, 30, 30]
+            }
+        });
+        let m = Mask::new(w, h, (0..w * h).map(|i| if inside(i % w, i / w) { 1.0 } else { 0.0 }).collect()).expect("m");
+        let spread = |r: &Raster| {
+            let o = bytes(r);
+            let row: Vec<f32> = (0..40).map(|x| o[(60 * w + x) * 3] as f32).collect();
+            let mean = row.iter().sum::<f32>() / row.len() as f32;
+            (row.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / row.len() as f32).sqrt()
+        };
+        let none = blur_background(&src, &m, 0.0, 3).expect("0");
+        assert_eq!(bytes(&none), bytes(&src), "amount 0 is the photo unchanged");
+        let (weak, strong) =
+            (blur_background(&src, &m, 0.3, 3).expect("0.3"), blur_background(&src, &m, 0.9, 3).expect("0.9"));
+        assert!(spread(&strong) < spread(&weak) && spread(&weak) < spread(&src), "more amount, more blur");
+        assert_eq!(bytes(&weak), bytes(&blur_background(&src, &m, 0.3, 3).expect("again")), "same input, same pixels");
+        let o = bytes(&strong);
+        assert_eq!(&o[(60 * w + 80) * 3..(60 * w + 80) * 3 + 3], &[200, 40, 30], "subject stays sharp");
+    }
+
+    #[test]
+    fn transparent_background_frees_the_subject() {
+        let (src, m) = figure();
+        let cut = transparent_background(&src, &m, 1).expect("cutout");
+        let Pixels::U8 { data, ch: 4 } = &cut.px else { panic!("expected RGBA") };
+        assert_eq!(data[(60 * 60 + 2) * 4 + 3], 0, "background transparent");
+        assert_eq!(data[(60 * 60 + 30) * 4 + 3], 255, "subject opaque");
+    }
 }

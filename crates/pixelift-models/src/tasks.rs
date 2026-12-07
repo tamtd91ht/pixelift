@@ -136,9 +136,11 @@ pub fn replace_background(
     Ok((layer::replace_background(base, &m, background, harmonize, seed)?, device))
 }
 
-pub fn blur_background(models: &Models, base: &Raster, amount: f32, seed: u32) -> Result<(Raster, &'static str)> {
+/// The photo with its background blurred, and the subject matte it used, so the blur can be
+/// changed later without running the matting model again.
+pub fn blur_background(models: &Models, base: &Raster, amount: f32, seed: u32) -> Result<(Raster, Mask, &'static str)> {
     let (m, device) = subject_of(models, base)?;
-    Ok((layer::blur_background(base, &m, amount, seed)?, device))
+    Ok((layer::blur_background(base, &m, amount, seed)?, m, device))
 }
 
 pub fn transparent_background(models: &Models, base: &Raster, seed: u32) -> Result<(Raster, &'static str)> {

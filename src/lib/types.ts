@@ -62,8 +62,10 @@ export type DocInfo = {
   stats: Stats;
   /** Vietnamese sentences. */
   hints: string[];
-  /** 0 = file as opened; +1 per generative edit. */
+  /** Changes with every change to the photo's pixels (a token, not a count). */
   revision: number;
+  /** How many AI edits the photo holds now; undo lowers it. */
+  ai_edits: number;
 };
 
 export type PlanSource = "auto" | "claude";
@@ -153,6 +155,8 @@ export type AssistantResult = {
   needs_models: string[];
   /** Set after a subject was inserted; `placeLayer` can change it. */
   layer: Placement | null;
+  /** Set after the background was blurred: the amount 0..1, which `setBackgroundBlur` can change. */
+  blur: number | null;
   /** Where the local models ran: "CPU" or "DirectML". */
   device: string | null;
   /** What the reply asks the user for. */
@@ -180,6 +184,8 @@ export type Placement = {
 export type LayerResult = { info: DocInfo; placement: Placement; note: string };
 
 export type RemoveResult = { info: DocInfo; message: string };
+
+export type BlurResult = { info: DocInfo; amount: number };
 
 export type ModelStatus = {
   id: string;

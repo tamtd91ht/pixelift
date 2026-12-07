@@ -22,7 +22,8 @@ and natural. The quality bar is `.claude/rules/natural-look.md`; every decision 
    Settings). Removal: matte the object in the box, add its cast shadow, MI-GAN fills a guide, then
    PatchMatch rebuilds every pixel from real patches of the photo. Insert: cut out, match light,
    colour and grain, add contact and cast shadow; Claude reviews the composite up to twice and may
-   move it. The user can still move the inserted subject (`place_layer`).
+   move it. The user can still move the inserted subject (`place_layer`) or change a background
+   blur (`set_background_blur`, from the kept matte and the photo before the blur).
 5. A generative edit goes to a hosted image model (Gemini, OpenAI or BFL, the user's key). The
    returned frame is never used whole: only the region the model changed is composited over the
    original full-resolution pixels, with colour and grain matched.

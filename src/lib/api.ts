@@ -12,6 +12,7 @@ import type {
   AiSettings,
   AssistantRequest,
   AssistantResult,
+  BlurResult,
   ClaudeCheck,
   DocInfo,
   ExportFormat,
@@ -71,6 +72,8 @@ export interface Backend {
   modelRemove(id: string): Promise<void>;
   /** Move or restyle the subject the assistant inserted last. */
   placeLayer(placement: Placement): Promise<LayerResult>;
+  /** Make the last background blur stronger or weaker (0..1), without running the models again. */
+  setBackgroundBlur(amount: number): Promise<BlurResult>;
   /** Remove what the user painted, on this machine, without Claude. */
   removePainted(maskPngBase64: string): Promise<RemoveResult>;
 
@@ -126,6 +129,7 @@ const tauriBackend: Backend = {
   modelCancel: (id) => invoke<void>("model_cancel", { id }),
   modelRemove: (id) => invoke<void>("model_remove", { id }),
   placeLayer: (placement) => invoke<LayerResult>("place_layer", { placement }),
+  setBackgroundBlur: (amount) => invoke<BlurResult>("set_background_blur", { amount }),
   removePainted: (maskPngBase64) => invoke<RemoveResult>("remove_painted", { maskPngBase64 }),
 
   pickImage: async () => {

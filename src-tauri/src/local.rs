@@ -25,14 +25,20 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::{AppState, DocInfo, MAX_UNDO, NO_DOC, analyse, blocking, doc_info, err};
 
-/// A subject placed by the assistant, kept so it can be moved without cutting it out again.
+/// The last local edit, kept so it can be changed without running the models again.
 pub struct Layer {
-    /// The photo before the subject was placed.
+    /// The photo before the edit.
     pub under: Arc<Raster>,
-    pub cutout: Arc<Cutout>,
-    pub placement: Placement,
-    /// `Doc::revision` right after the placement; any other change to the photo ends the layer.
+    pub kind: LayerKind,
+    /// `Doc::revision` right after the edit; any other change to the photo ends the layer.
     pub revision: u32,
+}
+
+pub enum LayerKind {
+    /// A subject the assistant placed: it can be moved or restyled.
+    Subject { cutout: Arc<Cutout>, placement: Placement },
+    /// A blurred background: the blur can be made stronger or weaker.
+    Blur { matte: Arc<Mask>, amount: f32, seed: u32 },
 }
 
 /// Downloads in progress, by model id, with their cancel flags.
@@ -169,6 +175,8 @@ pub struct LocalOutcome {
     pub device: &'static str,
     /// Set for an insert: what is needed to move the subject later.
     pub layer: Option<(Arc<Raster>, Arc<Cutout>, Placement)>,
+    /// Set for a background blur: the subject matte and the amount, to change the blur later.
+    pub blur: Option<(Arc<Mask>, f32)>,
 }
 
 /// Inputs of one local edit beyond the plan itself.
@@ -206,7 +214,7 @@ pub fn run(edit: &LocalEdit, job: &LocalJob, stage: &dyn Fn(&str)) -> Result<Loc
             }
             stage("Đang dựng lại phần nền phía sau…");
             let (raster, note, d) = tasks::remove(m, base, &hole, job.seed).map_err(err)?;
-            Ok(LocalOutcome { raster, note, device: if d == "CPU" { device } else { d }, layer: None })
+            Ok(LocalOutcome { raster, note, device: if d == "CPU" { device } else { d }, layer: None, blur: None })
         }
         LocalAction::Insert => {
             let r = reference(edit.reference)?;
@@ -220,18 +228,20 @@ pub fn run(edit: &LocalEdit, job: &LocalJob, stage: &dyn Fn(&str)) -> Result<Loc
                 note: placed.note,
                 device,
                 layer: Some((job.base.clone(), Arc::new(cut), edit.placement)),
+                blur: None,
             })
         }
         LocalAction::ReplaceBackground => {
             let r = reference(edit.reference)?;
             stage("Đang tách chủ thể và thay nền…");
             let (raster, device) = tasks::replace_background(m, base, r, 0.6, job.seed).map_err(err)?;
-            Ok(LocalOutcome { raster, note: String::new(), device, layer: None })
+            Ok(LocalOutcome { raster, note: String::new(), device, layer: None, blur: None })
         }
         LocalAction::BlurBackground => {
             stage("Đang tách chủ thể và làm mờ nền…");
-            let (raster, device) = tasks::blur_background(m, base, edit.amount, job.seed).map_err(err)?;
-            Ok(LocalOutcome { raster, note: String::new(), device, layer: None })
+            let amount = edit.amount.clamp(0.0, 1.0);
+            let (raster, matte, device) = tasks::blur_background(m, base, amount, job.seed).map_err(err)?;
+            Ok(LocalOutcome { raster, note: String::new(), device, layer: None, blur: Some((Arc::new(matte), amount)) })
         }
         LocalAction::TransparentBackground => {
             stage("Đang tách chủ thể khỏi nền…");
@@ -241,6 +251,7 @@ pub fn run(edit: &LocalEdit, job: &LocalJob, stage: &dyn Fn(&str)) -> Result<Loc
                 note: "Nền đã trong suốt; xuất ảnh dạng PNG để giữ phần trong suốt.".into(),
                 device,
                 layer: None,
+                blur: None,
             })
         }
     }
@@ -352,6 +363,7 @@ pub fn commit_base(doc: &mut crate::Doc, p: Prepared) {
     doc.base = p.raster;
     doc.proxy = p.proxy;
     doc.revision += 1;
+    doc.ai_edits += 1;
     doc.layer = None;
 }
 
@@ -368,8 +380,10 @@ pub async fn place_layer(placement: Placement, state: State<'_, AppState>) -> Re
     let (under, cut, revision, generation) = {
         let guard = state.doc.lock().map_err(err)?;
         let d = guard.as_ref().ok_or(NO_DOC)?;
-        let l = d.layer.as_ref().filter(|l| l.revision == d.revision).ok_or("Không còn chủ thể nào để dời.")?;
-        (l.under.clone(), l.cutout.clone(), d.revision, d.generation)
+        let gone = "Không còn chủ thể nào để dời.";
+        let l = d.layer.as_ref().filter(|l| l.revision == d.revision).ok_or(gone)?;
+        let LayerKind::Subject { cutout, .. } = &l.kind else { return Err(gone.into()) };
+        (l.under.clone(), cutout.clone(), d.revision, d.generation)
     };
     let placement = placement.canonical();
     let (raster, note, proxy, analysis) = blocking(move || {
@@ -390,10 +404,58 @@ pub async fn place_layer(placement: Placement, state: State<'_, AppState>) -> Re
     doc.analysis = analysis;
     doc.revision += 1;
     if let Some(l) = doc.layer.as_mut() {
-        l.placement = placement;
+        if let LayerKind::Subject { placement: p, .. } = &mut l.kind {
+            *p = placement;
+        }
         l.revision = doc.revision;
     }
     Ok(LayerResult { info: doc_info(doc), placement, note })
+}
+
+#[derive(Serialize)]
+pub struct BlurResult {
+    info: DocInfo,
+    amount: f32,
+}
+
+/// Make the last background blur stronger or weaker, from the kept matte: no model runs, the
+/// photo before the blur is blurred again, so changing it many times loses nothing.
+#[tauri::command]
+pub async fn set_background_blur(amount: f32, state: State<'_, AppState>) -> Result<BlurResult, String> {
+    if !amount.is_finite() {
+        return Err("Độ mờ không hợp lệ.".into());
+    }
+    let amount = amount.clamp(0.0, 1.0);
+    let (under, matte, seed, revision, generation) = {
+        let guard = state.doc.lock().map_err(err)?;
+        let d = guard.as_ref().ok_or(NO_DOC)?;
+        let gone = "Không còn lớp nền mờ nào để chỉnh.";
+        let l = d.layer.as_ref().filter(|l| l.revision == d.revision).ok_or(gone)?;
+        let LayerKind::Blur { matte, seed, .. } = &l.kind else { return Err(gone.into()) };
+        (l.under.clone(), matte.clone(), *seed, d.revision, d.generation)
+    };
+    let prepared = blocking(move || {
+        let raster = layer::blur_background(&under, &matte, amount, seed).map_err(err)?;
+        prepare_base(raster)
+    })
+    .await?;
+    let mut guard = state.doc.lock().map_err(err)?;
+    let doc = guard.as_mut().ok_or(NO_DOC)?;
+    if doc.generation != generation || doc.revision != revision {
+        return Err("Ảnh đã thay đổi trong lúc chờ nên kết quả không được áp dụng.".into());
+    }
+    // The same undo entry still holds the photo before the blur: no new one.
+    doc.base = prepared.raster;
+    doc.proxy = prepared.proxy;
+    doc.analysis = prepared.analysis;
+    doc.revision += 1;
+    if let Some(l) = doc.layer.as_mut() {
+        if let LayerKind::Blur { amount: a, .. } = &mut l.kind {
+            *a = amount;
+        }
+        l.revision = doc.revision;
+    }
+    Ok(BlurResult { info: doc_info(doc), amount })
 }
 
 #[derive(Serialize)]

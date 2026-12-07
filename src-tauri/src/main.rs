@@ -35,7 +35,11 @@ pub struct Doc {
     /// The file as opened, fitted to the preview size ("before").
     pub original_proxy: Arc<Raster>,
     pub analysis: Analysis,
+    /// Changes with every change to `base` (a token for slow tasks and a seed), never goes back.
     pub revision: u32,
+    /// How many AI edits the base holds: up on each new edit, down on undo. Moving an inserted
+    /// subject or changing a blur re-renders the same edit and leaves it as it is.
+    pub ai_edits: u32,
     pub undo: Vec<Arc<Raster>>,
     /// Changes whenever another file is opened, so a slow task can tell its photo is gone.
     pub generation: u64,
@@ -82,6 +86,7 @@ pub struct DocInfo {
     stats: Stats,
     hints: Vec<String>,
     revision: u32,
+    ai_edits: u32,
 }
 
 pub fn doc_info(doc: &Doc) -> DocInfo {
@@ -102,6 +107,7 @@ pub fn doc_info(doc: &Doc) -> DocInfo {
         stats: doc.analysis.stats.clone(),
         hints: analyze::hints(i, &doc.analysis),
         revision: doc.revision,
+        ai_edits: doc.ai_edits,
     }
 }
 
@@ -164,6 +170,7 @@ async fn open_image(path: String, state: State<'_, AppState>) -> Result<DocInfo,
         proxy,
         analysis,
         revision: 0,
+        ai_edits: 0,
         undo: Vec::new(),
         generation,
         layer: None,
@@ -203,7 +210,9 @@ fn ai_undo(state: State<'_, AppState>) -> Result<DocInfo, String> {
     doc.analysis = analyse(&previous, &proxy);
     doc.base = previous;
     doc.proxy = Arc::new(proxy);
-    doc.revision = doc.revision.saturating_sub(1);
+    // A new revision, not the old number back: a task started before the undo must not match.
+    doc.revision += 1;
+    doc.ai_edits = doc.ai_edits.saturating_sub(1);
     doc.layer = None;
     Ok(doc_info(doc))
 }
@@ -493,6 +502,7 @@ fn main() {
             local::model_cancel,
             local::model_remove,
             local::place_layer,
+            local::set_background_blur,
             local::remove_painted,
         ])
         .run(tauri::generate_context!())
