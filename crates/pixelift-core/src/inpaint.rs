@@ -566,6 +566,75 @@ pub fn synthesize(base: &Planes, patch: &mut Planes, hole: &Mask, scale: f32, se
     if hole.w != w || hole.h != h || patch.w != w || patch.h != h || w < 16 || h < 16 {
         return false;
     }
+    if w * h <= MAX_SYNTH_PIXELS {
+        return synthesize_whole(base, patch, hole, scale, seed);
+    }
+    // A large window: full resolution on the hole plus as much surrounding photo as fits,
+    // rather than the whole window at half resolution.
+    let Some(r) = synthesis_crop(hole) else {
+        return synthesize_whole(base, patch, hole, scale, seed);
+    };
+    let crop = |p: &Planes| {
+        let mut out = Planes::new(r.w(), r.h(), p.space);
+        for y in r.y0..r.y1 {
+            for k in 0..3 {
+                let row = &p.c[k][y * w + r.x0..y * w + r.x1];
+                out.c[k][(y - r.y0) * r.w()..(y - r.y0 + 1) * r.w()].copy_from_slice(row);
+            }
+        }
+        out
+    };
+    let (cb, mut cp) = (crop(base), crop(patch));
+    let mut ch = Mask { w: r.w(), h: r.h(), v: vec![0.0; r.w() * r.h()] };
+    for y in r.y0..r.y1 {
+        ch.v[(y - r.y0) * r.w()..(y - r.y0 + 1) * r.w()].copy_from_slice(&hole.v[y * w + r.x0..y * w + r.x1]);
+    }
+    if !synthesize_whole(&cb, &mut cp, &ch, scale, seed) {
+        return false;
+    }
+    for y in r.y0..r.y1 {
+        for k in 0..3 {
+            let src = &cp.c[k][(y - r.y0) * r.w()..(y - r.y0 + 1) * r.w()];
+            patch.c[k][y * w + r.x0..y * w + r.x1].copy_from_slice(src);
+        }
+    }
+    true
+}
+
+/// The part of the window synthesised at full resolution: the hole's bounding box with the
+/// widest margin that keeps it under [`MAX_SYNTH_PIXELS`]. None when the hole alone is too big.
+fn synthesis_crop(hole: &Mask) -> Option<Rect> {
+    let (w, h) = (hole.w, hole.h);
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+    for (i, &v) in hole.v.iter().enumerate() {
+        if v > HOLE_AT {
+            let (x, y) = (i % w, i / w);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x + 1);
+            y1 = y1.max(y + 1);
+        }
+    }
+    if x0 == usize::MAX {
+        return None;
+    }
+    // Sources need room on every side; less than this and the fill repeats itself.
+    let min_margin = 48usize;
+    let mut m = (x1 - x0).max(y1 - y0);
+    loop {
+        let r = Rect { x0: x0.saturating_sub(m), y0: y0.saturating_sub(m), x1: (x1 + m).min(w), y1: (y1 + m).min(h) };
+        if r.w() * r.h() <= MAX_SYNTH_PIXELS {
+            return Some(r);
+        }
+        if m <= min_margin {
+            return None;
+        }
+        m = (m * 9 / 10).max(min_margin);
+    }
+}
+
+fn synthesize_whole(base: &Planes, patch: &mut Planes, hole: &Mask, scale: f32, seed: u32) -> bool {
+    let (w, h) = (base.w, base.h);
     // Levels: the finest one that fits in memory, down to about the model's own resolution.
     let mut finest = 0usize;
     while (w >> finest) * (h >> finest) > MAX_SYNTH_PIXELS {
@@ -704,6 +773,20 @@ mod tests {
                 assert!(c[1] > 100 && c[0] < 140, "invented colour replaced by the photo's own: {c:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_large_window_is_synthesised_on_a_full_resolution_crop() {
+        let (w, h) = (3600usize, 2900usize);
+        let (hx0, hy0, hx1, hy1) = (900usize, 1600usize, 2600usize, 2100usize);
+        let v = (0..w * h)
+            .map(|i| if (hx0..hx1).contains(&(i % w)) && (hy0..hy1).contains(&(i / w)) { 1.0 } else { 0.0 })
+            .collect();
+        let r = synthesis_crop(&Mask { w, h, v }).expect("crop");
+        assert!(r.w() * r.h() <= MAX_SYNTH_PIXELS, "{r:?}");
+        assert!(r.x0 + 48 <= hx0 && r.y0 + 48 <= hy0 && r.x1 >= hx1 + 48 && r.y1 >= hy1 + 48, "margin: {r:?}");
+        // A hole too big for any crop goes back to the half-resolution path.
+        assert!(synthesis_crop(&Mask { w, h, v: vec![1.0; w * h] }).is_none());
     }
 
     #[test]

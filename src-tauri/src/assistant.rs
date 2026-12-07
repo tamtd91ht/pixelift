@@ -19,7 +19,11 @@ use pixelift_director::{ImageBytes, claude, claude_code};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+use crate::local::{self, LocalJob};
 use crate::{AppState, DocInfo, MAX_UNDO, NO_DOC, analyse, blocking, chosen_provider, doc_info, err, keys};
+use pixelift_core::layer::Placement as SubjectPlacement;
+use pixelift_core::matte::Mask;
+use tauri::Emitter;
 
 const MAX_REFERENCES: usize = 4;
 const REFERENCE_LONG_EDGE: usize = 1280;
@@ -43,6 +47,12 @@ pub struct AssistantResult {
     provider: Option<String>,
     model: Option<String>,
     changed_area_pct: Option<f32>,
+    /// Local models the plan needs that are not installed yet (ids).
+    needs_models: Vec<String>,
+    /// Set after a subject was inserted: its placement, which `place_layer` can change.
+    layer: Option<SubjectPlacement>,
+    /// Where the local models ran ("CPU" or "DirectML").
+    device: Option<String>,
 }
 
 fn rgba_of(r: &Raster) -> Result<Vec<u8>, String> {
@@ -185,6 +195,7 @@ fn load_reference(path: &str) -> Result<ImageBytes, String> {
 pub async fn assistant_request(
     request: AssistantRequest,
     recipe: Recipe,
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<AssistantResult, String> {
     let instruction = request.instruction.trim().to_string();
@@ -242,6 +253,10 @@ pub async fn assistant_request(
             })
             .await?;
             let facts = analyze::stats_for_prompt(&src.info, &analysis);
+            let installed: Vec<&str> = local::models(&state)
+                .map(|m| m.status().iter().filter(|s| s.installed).map(|s| s.spec.id).collect())
+                .unwrap_or_default();
+            let ctx = claude::PlanContext { references: refs.len(), has_mask: mask.is_some() };
             let input = claude::PlanInput {
                 instruction: &instruction,
                 photo: &photo,
@@ -250,11 +265,16 @@ pub async fn assistant_request(
                 current: &recipe,
                 has_mask: mask.is_some(),
                 image_provider: provider_key.as_ref().map(|_| spec.label),
+                local_models: &installed,
             };
             let line = claude_code::build_input(&input);
             let (bin, token, model, instr, seed) =
                 (bin.clone(), claude_token.clone(), model_for("claude"), instruction.clone(), recipe.seed);
-            Some(blocking(move || claude_code::plan(&bin, &token, &model, &line, &instr, seed).map_err(err)).await?)
+            let _ = app.emit("assistant-stage", "Claude đang xem ảnh và lập kế hoạch…");
+            Some(
+                blocking(move || claude_code::plan(&bin, &token, &model, &line, &instr, seed, ctx).map_err(err))
+                    .await?,
+            )
         }
         None => None,
     };
@@ -275,12 +295,16 @@ pub async fn assistant_request(
     {
         message += &format!("\n(Đã bỏ qua phần engine chưa hỗ trợ: {}.)", p.dropped.join(", "));
     }
-    let adjust_plan = plan.as_ref().filter(|p| p.kind.adjusts()).map(|p| PlanResult {
-        recipe: p.recipe.clone(),
-        summary: p.summary.clone(),
-        cannot_fix: p.cannot_fix.clone(),
-        source: "claude".into(),
-    });
+    // A local edit without adjustments keeps the current ones.
+    let adjust_plan =
+        plan.as_ref().filter(|p| p.kind.adjusts() && (p.kind != claude::Kind::Local || p.has_steps)).map(|p| {
+            PlanResult {
+                recipe: p.recipe.clone(),
+                summary: p.summary.clone(),
+                cannot_fix: p.cannot_fix.clone(),
+                source: "claude".into(),
+            }
+        });
     let mut result = AssistantResult {
         kind: kind.as_str(),
         message: String::new(),
@@ -289,9 +313,80 @@ pub async fn assistant_request(
         provider: None,
         model: plan.as_ref().map(|p| p.model.clone()).filter(|m| !m.is_empty()),
         changed_area_pct: None,
+        needs_models: Vec::new(),
+        layer: None,
+        device: None,
     };
 
-    // 2. Generative edit, when the plan needs invented pixels.
+    // 2. Local edit, done on this machine: the photo does not leave it.
+    if let Some(edit) = plan.as_ref().and_then(|p| p.local.clone()) {
+        let m = local::models(&state)?;
+        let missing = local::missing_for(&m, edit.action);
+        if !missing.is_empty() {
+            result.needs_models = missing.iter().map(|s| s.id.to_string()).collect();
+            message += &format!("\n{}", local::needs_models_message(&missing));
+            result.message = message.trim().to_string();
+            return Ok(result);
+        }
+        let paths = request.reference_paths.clone();
+        let (bin, token, model, instr) =
+            (claude_bin.clone(), claude_token.clone(), model_for("claude"), instruction.clone());
+        let (b, painted, app2) = (base.clone(), mask.as_ref().map(Mask::from_raster), app.clone());
+        let seed = revision.wrapping_add(1);
+        let outcome = blocking(move || {
+            let stage = |s: &str| {
+                let _ = app2.emit("assistant-stage", s);
+            };
+            let references = paths.iter().map(|p| local::load_full(p)).collect::<Result<Vec<_>, _>>()?;
+            let job = LocalJob { models: &m, base: &b, references: &references, painted: painted.as_ref(), seed };
+            let mut o = local::run(&edit, &job, &stage)?;
+            let mut said = Vec::new();
+            if let (Some(bin), Some((under, cut, placement))) = (bin, o.layer.clone()) {
+                let (p, r, n, s) = local::review_insert(
+                    &bin, &token, &model, &instr, &under, &cut, placement, o.raster, o.note, seed, 2, &stage,
+                );
+                o.raster = r;
+                o.note = n;
+                said = s;
+                o.layer = Some((under, cut, p));
+            }
+            stage("Đang hoàn tất…");
+            let layer = o.layer.take();
+            Ok((local::prepare_base(o.raster)?, o.note, o.device, layer, said))
+        })
+        .await;
+        match outcome {
+            Ok((prepared, note, device, layer, said)) => {
+                let mut guard = state.doc.lock().map_err(err)?;
+                let doc = guard.as_mut().ok_or(NO_DOC)?;
+                if doc.generation != generation || doc.revision != revision {
+                    return Err("Ảnh đã thay đổi trong lúc chờ nên kết quả không được áp dụng.".into());
+                }
+                local::commit_base(doc, prepared);
+                if let Some((under, cutout, placement)) = layer {
+                    doc.layer = Some(local::Layer { under, cutout, placement, revision: doc.revision });
+                    result.layer = Some(placement);
+                }
+                result.info = Some(doc_info(doc));
+                result.device = Some(device.to_string());
+                for s in said {
+                    message += &format!("\n{s}");
+                }
+                if !note.is_empty() {
+                    message += &format!("\n{note}");
+                }
+            }
+            Err(e) if result.plan.is_some() => {
+                result.kind = "adjust";
+                message += &format!("\nPhần chỉnh trên máy chưa thực hiện được: {e}");
+            }
+            Err(e) => return Err(e),
+        }
+        result.message = message.trim().to_string();
+        return Ok(result);
+    }
+
+    // 3. Generative edit, when the plan needs invented pixels.
     if kind.generates() {
         let outcome = match &provider_key {
             None => Err(format!(
@@ -323,6 +418,7 @@ pub async fn assistant_request(
                 doc.proxy = Arc::new(new_proxy);
                 doc.analysis = new_analysis;
                 doc.revision += 1;
+                doc.layer = None;
                 result.info = Some(doc_info(doc));
                 result.provider = Some(spec.label.to_string());
                 result.changed_area_pct = Some(pct);

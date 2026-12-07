@@ -33,6 +33,7 @@
     "shortDescription": "Chỉnh ảnh tự nhiên với AI",
     "longDescription": "Pixelift chỉnh sửa và nâng cấp ảnh: sống động, chân thực, tự nhiên. Claude xem ảnh và lên kế hoạch; engine Rust thực thi chính xác tại máy.",
     "publisher": "Pixelift",
+    "resources": { "../target/release/DirectML.dll": "DirectML.dll" },
     "windows": {
       "nsis": { "installMode": "currentUser", "languages": ["English"], "displayLanguageSelector": false }
     }

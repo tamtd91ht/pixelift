@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Backend } from "../lib/api";
 import { errorMessage } from "../lib/format";
 import type { AiSettings, RuntimeProfile } from "../lib/types";
+import { LocalModels } from "./LocalModels";
 import { Modal } from "./Modal";
 
 type Props = {
@@ -241,9 +242,10 @@ export function SettingsDialog({ backend, profile, ai, onReload, uploadAllowed, 
       }
     >
       <p className="small">
-        Claude đọc ảnh và quyết định cách sửa. Việc vẽ thêm, xoá hoặc ghép cần thêm một model sinh ảnh. Khi dùng trợ lý, một
-        bản thu nhỏ của ảnh được gửi tới nhà cung cấp tương ứng; ảnh gốc ở độ phân giải đầy đủ không rời khỏi máy. Các khoá
-        API được lưu trong Windows Credential Manager, không nằm trong tệp cấu hình của ứng dụng.
+        Claude đọc ảnh và quyết định cách sửa. Xoá vật, ghép người và đổi nền chạy bằng model trên máy; chỉ khi cần vẽ nội dung
+        hoàn toàn mới mới dùng model sinh ảnh trực tuyến. Khi dùng trợ lý, một bản thu nhỏ của ảnh được gửi tới Anthropic (và
+        tới nhà cung cấp sinh ảnh nếu cần); ảnh gốc ở độ phân giải đầy đủ không rời khỏi máy. Token và khoá API được lưu trong
+        Windows Credential Manager, không nằm trong tệp cấu hình của ứng dụng.
       </p>
 
       <section className="form-block">
@@ -297,7 +299,9 @@ export function SettingsDialog({ backend, profile, ai, onReload, uploadAllowed, 
 
           <section className="form-block">
             <h3 className="form-legend">Model sinh ảnh</h3>
-            <p className="muted small">Dùng khi yêu cầu cần vẽ lại điểm ảnh: thêm, xoá, ghép, đổi nền. Chọn một nhà cung cấp.</p>
+            <p className="muted small">
+              Chỉ dùng khi phải vẽ nội dung không có trong ảnh nào (ví dụ thêm một vật mới, đổi nền theo mô tả). Không bắt buộc.
+            </p>
             {ai.providers.length === 0 && <p className="muted small">Bản này chưa có nhà cung cấp model sinh ảnh nào.</p>}
             <div role="radiogroup" aria-label="Nhà cung cấp model sinh ảnh">
               {ai.providers.map((p) => {
@@ -350,6 +354,8 @@ export function SettingsDialog({ backend, profile, ai, onReload, uploadAllowed, 
           </section>
         </>
       )}
+
+      <LocalModels backend={backend} />
 
       <section className="form-block">
         <h3 className="form-legend">Về máy này</h3>

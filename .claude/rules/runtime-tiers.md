@@ -60,6 +60,21 @@ together.
 - One heavy model resident at a time on T0 and T1; release sessions when idle.
 - Large images stream or tile. Do not hold several full-resolution f32 copies of a 50 MP photo.
 
+## What was measured (2026-12-07, T0 laptop, i7-1185G7, Iris Xe, 16 GB)
+
+- DirectML on the Iris Xe: building the BiRefNet session took minutes and the run hit the driver
+  time limit (TDR). Local models therefore try DirectML only with a discrete GPU; a model whose GPU
+  run fails is written to `gpu-failed.txt` in the models folder and goes to the CPU next time.
+- ONNX Runtime's CPU arena (BFCArena) failed intermittently to allocate for BiRefNet at 1024².
+  The CPU session runs with the arena and memory pattern off; no failure since.
+- BiRefNet lite at its fixed 1024² input peaks at 5.3–6.0 GB of private memory during a run
+  (graph optimisation level and thread count change nothing). When commit ran out the app
+  aborted ("memory allocation of … bytes failed") and took the user's edit with it. Matting now
+  checks available commit first and refuses with a Vietnamese message below ~6.6 GB. A smaller
+  or dynamic-shape matting model is the real fix (`/add-model`).
+- CPU timings: BiRefNet lite opens in about 10 s and runs in 19–40 s; MI-GAN opens in about 1 s and
+  runs in about 2 s at 512². PatchMatch synthesis is capped at 9 MP of window.
+
 ## Verify, never assume
 
 Driver, CUDA and execution-provider support for old cards changes between releases. Before

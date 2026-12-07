@@ -19,6 +19,7 @@ import type {
   AiSettings,
   DocInfo,
   OpSpec,
+  Placement,
   PlanInfo,
   PlanResult,
   PreviewFrame,
@@ -100,6 +101,8 @@ export function App() {
   const [opening, setOpening] = useState(false);
   const [plan, setPlan] = useState<PlanInfo | null>(null);
   const [outcome, setOutcome] = useState<AssistantOutcome | null>(null);
+  const [layer, setLayer] = useState<Placement | null>(null);
+  const [stage, setStage] = useState<string | null>(null);
   const history = useHistory();
   const recipe = history.recipe;
   const docCounter = useRef(0);
@@ -186,6 +189,7 @@ export function App() {
         history.reset(defaultRecipe(schema));
         setPlan(null);
         setOutcome(null);
+        setLayer(null);
         setBrushOn(false);
         setBrushErase(false);
         resetMask(info);
@@ -258,6 +262,23 @@ export function App() {
   const [autoBusy, setAutoBusy] = useState(false);
   const [assistantBusy, setAssistantBusy] = useState(false);
   const [aiUndoBusy, setAiUndoBusy] = useState(false);
+  const [layerBusy, setLayerBusy] = useState(false);
+  const [removeBusy, setRemoveBusy] = useState(false);
+
+  // Progress lines from the backend while the assistant or a local model works.
+  useEffect(() => {
+    if (!backend) return;
+    let unlisten: (() => void) | null = null;
+    let gone = false;
+    void backend.onAssistantStage((s) => setStage(s)).then((u) => {
+      if (gone) u();
+      else unlisten = u;
+    });
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, [backend]);
 
   /** The base image changed in the backend: swap the info in and re-render. */
   const replaceBase = useCallback(
@@ -289,6 +310,7 @@ export function App() {
       if (!backend || !d || !current) return;
       history.commit();
       setAssistantBusy(true);
+      setStage(null);
       setBrushOn(false);
       try {
         const result = await backend.assistantRequest(
@@ -307,13 +329,18 @@ export function App() {
           provider: result.provider,
           model: result.model,
           changed_area_pct: result.changed_area_pct,
+          needs_models: result.needs_models,
+          device: result.device,
         });
+        // Any change to the base ends the last insert's editability; a new insert brings its own.
+        if (result.info || result.layer) setLayer(result.layer);
         if (result.info) replaceBase(d.id, result.info);
         if (result.plan) applyPlan(result.plan);
       } catch (e) {
         fail(e);
       } finally {
         setAssistantBusy(false);
+        setStage(null);
       }
     },
     [backend, history, mask, replaceBase, applyPlan, fail],
@@ -328,6 +355,7 @@ export function App() {
       if (docRef.current?.id !== d.id) return;
       replaceBase(d.id, info);
       setOutcome(null);
+      setLayer(null);
       push("info", "Đã hoàn tác lần chỉnh sửa AI gần nhất.");
     } catch (e) {
       fail(e);
@@ -335,6 +363,66 @@ export function App() {
       setAiUndoBusy(false);
     }
   }, [backend, replaceBase, push, fail]);
+
+  // Moving the inserted subject: the newest placement wins, older ones are skipped.
+  const pendingPlacement = useRef<Placement | null>(null);
+  const placeLayer = useCallback(
+    async (placement: Placement) => {
+      const d = docRef.current;
+      if (!backend || !d) return;
+      if (pendingPlacement.current !== null || layerBusy) {
+        pendingPlacement.current = placement;
+        return;
+      }
+      setLayerBusy(true);
+      let next: Placement | null = placement;
+      try {
+        while (next) {
+          pendingPlacement.current = null;
+          const result = await backend.placeLayer(next);
+          if (docRef.current?.id !== d.id) return;
+          replaceBase(d.id, result.info);
+          setLayer(result.placement);
+          next = pendingPlacement.current;
+        }
+      } catch (e) {
+        fail(e);
+      } finally {
+        pendingPlacement.current = null;
+        setLayerBusy(false);
+      }
+    },
+    [backend, layerBusy, replaceBase, fail],
+  );
+
+  const removePainted = useCallback(async () => {
+    const d = docRef.current;
+    const png = mask ? maskToPngBase64(mask) : null;
+    if (!backend || !d || !png) return;
+    setRemoveBusy(true);
+    setStage(null);
+    setBrushOn(false);
+    try {
+      const result = await backend.removePainted(png);
+      if (docRef.current?.id !== d.id) return;
+      replaceBase(d.id, result.info);
+      setLayer(null);
+      setOutcome({
+        kind: "local",
+        message: result.message,
+        provider: null,
+        model: null,
+        changed_area_pct: null,
+        needs_models: [],
+        device: null,
+      });
+    } catch (e) {
+      fail(e);
+    } finally {
+      setRemoveBusy(false);
+      setStage(null);
+    }
+  }, [backend, mask, replaceBase, fail]);
 
   const pickReference = useCallback(async (): Promise<string | null> => {
     if (!backend) return null;
@@ -543,6 +631,10 @@ export function App() {
             autoBusy={autoBusy}
             aiUndoBusy={aiUndoBusy}
             outcome={outcome}
+            stage={stage}
+            layer={layer}
+            layerBusy={layerBusy}
+            removeBusy={removeBusy}
             plan={plan}
             brushOn={brushOn}
             brushSize={brushSize}
@@ -552,6 +644,8 @@ export function App() {
             onBrushSize={setBrushSize}
             onBrushErase={setBrushErase}
             onClearMask={onClearMask}
+            onPlaceLayer={(pl) => void placeLayer(pl)}
+            onRemovePainted={() => void removePainted()}
             onRun={(text, refs) => void runAssistant(text, refs)}
             onAuto={() => void runAuto()}
             onAiUndo={() => void runAiUndo()}

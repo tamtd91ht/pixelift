@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::claude::{self, Plan, PlanInput};
+use crate::claude::{self, Plan, PlanContext, PlanInput, Review, ReviewInput};
 use crate::{Error, Result};
 
 pub const SERVICE: &str = "Claude Code";
@@ -135,6 +135,11 @@ fn clean_env(cmd: &mut Command, token: &str) {
 
 /// Flags for one planning run.
 pub fn plan_args(model: &str) -> Vec<String> {
+    json_args(model, &claude::output_schema())
+}
+
+/// Flags for one run whose answer must follow `schema`, with the system prompt in `system.md`.
+fn json_args(model: &str, schema: &Value) -> Vec<String> {
     let mut a: Vec<String> = [
         "-p",
         "--input-format",
@@ -155,7 +160,7 @@ pub fn plan_args(model: &str) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    a.push(claude::output_schema().to_string());
+    a.push(schema.to_string());
     let model = model.trim();
     a.push("--model".into());
     a.push(if model.is_empty() { DEFAULT_MODEL.into() } else { model.into() });
@@ -164,7 +169,16 @@ pub fn plan_args(model: &str) -> Vec<String> {
 
 /// The single stream-json line sent on stdin.
 pub fn build_input(input: &PlanInput) -> String {
-    let msg = json!({"type": "user", "message": {"role": "user", "content": claude::user_content(input)}});
+    user_line(claude::user_content(input))
+}
+
+/// The stream-json line for a placement review.
+pub fn build_review_input(input: &ReviewInput) -> String {
+    user_line(claude::review_content(input))
+}
+
+fn user_line(content: Vec<Value>) -> String {
+    let msg = json!({"type": "user", "message": {"role": "user", "content": content}});
     format!("{msg}\n")
 }
 
@@ -228,8 +242,8 @@ fn outcome_error(o: &Outcome) -> Error {
     Error::Api(SERVICE.into(), o.api_status.unwrap_or(0), if text.is_empty() { "không rõ lỗi".into() } else { text })
 }
 
-/// Turn the CLI's output into a plan. Pure.
-pub fn parse_plan_output(stdout: &str, instruction: &str, seed: u32) -> Result<Plan> {
+/// The structured answer in the CLI's output, and the model that gave it.
+fn structured_answer(stdout: &str) -> Result<(Value, String)> {
     let o = parse_stream(stdout).ok_or_else(|| Error::BadResponse(SERVICE.into(), "không có kết quả".into()))?;
     if !o.ok {
         return Err(outcome_error(&o));
@@ -239,7 +253,19 @@ pub fn parse_plan_output(stdout: &str, instruction: &str, seed: u32) -> Result<P
         None => serde_json::from_str::<Value>(o.text.trim())
             .map_err(|_| Error::BadResponse(SERVICE.into(), "câu trả lời không đúng cấu trúc".into()))?,
     };
-    claude::parse_plan(&answer, instruction, seed, &o.model)
+    Ok((answer, o.model))
+}
+
+/// Turn the CLI's output into a plan. Pure.
+pub fn parse_plan_output(stdout: &str, instruction: &str, seed: u32, ctx: PlanContext) -> Result<Plan> {
+    let (answer, model) = structured_answer(stdout)?;
+    claude::parse_plan(&answer, instruction, seed, &model, ctx)
+}
+
+/// Turn the CLI's output into a placement verdict. Pure.
+pub fn parse_review_output(stdout: &str, current: pixelift_core::layer::Placement) -> Result<Review> {
+    let (answer, _) = structured_answer(stdout)?;
+    claude::parse_review(&answer, current)
 }
 
 struct Output {
@@ -341,13 +367,39 @@ fn no_result(out: &Output) -> Error {
 }
 
 /// Ask Claude for a plan. `input_line` comes from [`build_input`]. Blocks for 10 to 120 seconds.
-pub fn plan(bin: &Path, token: &str, model: &str, input_line: &str, instruction: &str, seed: u32) -> Result<Plan> {
+pub fn plan(
+    bin: &Path,
+    token: &str,
+    model: &str,
+    input_line: &str,
+    instruction: &str,
+    seed: u32,
+    ctx: PlanContext,
+) -> Result<Plan> {
     let system = claude::system_prompt();
     let out = run(bin, token, &plan_args(model), input_line, &[("system.md", &system)], Duration::from_secs(300))?;
     if parse_stream(&out.stdout).is_none() {
         return Err(no_result(&out));
     }
-    parse_plan_output(&out.stdout, instruction, seed)
+    parse_plan_output(&out.stdout, instruction, seed, ctx)
+}
+
+/// Ask Claude to look at an inserted subject and accept it or move it. `input_line` comes from
+/// [`build_review_input`]. Blocks for 10 to 90 seconds.
+pub fn review(
+    bin: &Path,
+    token: &str,
+    model: &str,
+    input_line: &str,
+    current: pixelift_core::layer::Placement,
+) -> Result<Review> {
+    let system = claude::review_prompt();
+    let args = json_args(model, &claude::review_schema());
+    let out = run(bin, token, &args, input_line, &[("system.md", &system)], Duration::from_secs(240))?;
+    if parse_stream(&out.stdout).is_none() {
+        return Err(no_result(&out));
+    }
+    parse_review_output(&out.stdout, current)
 }
 
 /// A tiny request that proves the token works. Returns the model that answered.
@@ -422,7 +474,7 @@ mod tests {
 
     #[test]
     fn parses_a_successful_run() {
-        let p = parse_plan_output(OK_STREAM, "tăng sáng", 3).expect("plan");
+        let p = parse_plan_output(OK_STREAM, "tăng sáng", 3, PlanContext::default()).expect("plan");
         assert_eq!(p.kind, claude::Kind::Adjust);
         assert_eq!(p.model, "claude-opus-5-5");
         let ev = p.recipe.steps.iter().find(|s| s.op == "exposure").expect("ev");
@@ -432,13 +484,13 @@ mod tests {
     #[test]
     fn failed_runs_become_plain_errors() {
         let auth = r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":401,"result":"Invalid API key · Please run /login"}"#;
-        assert!(matches!(parse_plan_output(auth, "x", 1), Err(Error::BadKey(_))));
+        assert!(matches!(parse_plan_output(auth, "x", 1, PlanContext::default()), Err(Error::BadKey(_))));
         let limit = r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"Claude AI usage limit reached"}"#;
-        assert!(matches!(parse_plan_output(limit, "x", 1), Err(Error::RateLimited(..))));
-        assert!(matches!(parse_plan_output("not json", "x", 1), Err(Error::BadResponse(..))));
+        assert!(matches!(parse_plan_output(limit, "x", 1, PlanContext::default()), Err(Error::RateLimited(..))));
+        assert!(matches!(parse_plan_output("not json", "x", 1, PlanContext::default()), Err(Error::BadResponse(..))));
         // A text answer without structured output still parses when it is the JSON itself.
         let text = r#"{"type":"result","subtype":"success","is_error":false,"result":"{\"kind\":\"none\",\"message\":\"Ảnh đã ổn.\",\"summary\":\"\",\"cannot_fix\":[],\"steps\":[],\"generate_prompt\":\"\"}"}"#;
-        assert_eq!(parse_plan_output(text, "x", 1).expect("plan").kind, claude::Kind::None);
+        assert_eq!(parse_plan_output(text, "x", 1, PlanContext::default()).expect("plan").kind, claude::Kind::None);
     }
 
     #[test]
@@ -454,6 +506,7 @@ mod tests {
             current: &current,
             has_mask: false,
             image_provider: None,
+            local_models: &[],
         };
         let line = build_input(&input);
         assert!(line.ends_with('\n') && line.matches('\n').count() == 1);

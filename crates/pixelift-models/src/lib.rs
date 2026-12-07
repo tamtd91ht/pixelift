@@ -39,6 +39,10 @@ pub enum Error {
     Cancelled,
     #[error("Không chạy được model {0}: {1}")]
     Runtime(&'static str, String),
+    #[error(
+        "Máy đang thiếu bộ nhớ: {label} cần khoảng {need:.1} GB trống nhưng chỉ còn {free:.1} GB. Hãy đóng bớt ứng dụng (trình duyệt, IDE) rồi thử lại; ảnh của bạn vẫn nguyên."
+    )]
+    Memory { label: &'static str, need: f32, free: f32 },
     #[error("{0}")]
     Engine(#[from] pixelift_core::Error),
     #[error("Không ghi được tệp model: {0}")]
@@ -54,6 +58,64 @@ pub struct ModelStatus {
     pub installed: bool,
     /// "DirectML" or "CPU" once the model has run in this session of the app.
     pub device: Option<&'static str>,
+}
+
+/// Memory BiRefNet takes while it runs at 1024² on the CPU, on top of what is already loaded:
+/// measured 5.3–6.0 GB of private bytes at the peak (2026-12-07, ort 2.0.0-rc.15, CPU,
+/// with any graph optimisation level or thread count). The model's input size is fixed.
+const MATTE_PEAK_BYTES: u64 = 6_000_000_000;
+
+/// Refuse to start a model run that the machine cannot hold. Running out of commit charge in
+/// the middle aborts the whole app (an allocation failure is fatal in Rust), and the user loses
+/// their unsaved edit, so a plain message beforehand is far better.
+fn memory_check(spec: &'static ModelSpec, need: u64) -> Result<()> {
+    match available_commit() {
+        Some(free) if free < need + need / 10 => {
+            Err(Error::Memory { label: spec.label, need: need as f32 / 1e9, free: free as f32 / 1e9 })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Bytes this process can still commit (RAM plus page file left), or None where unknown.
+#[cfg(windows)]
+fn available_commit() -> Option<u64> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+    }
+    let mut m = MemoryStatusEx {
+        length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        memory_load: 0,
+        total_phys: 0,
+        avail_phys: 0,
+        total_page_file: 0,
+        avail_page_file: 0,
+        total_virtual: 0,
+        avail_virtual: 0,
+        avail_extended_virtual: 0,
+    };
+    // SAFETY: `m` is a correctly sized MEMORYSTATUSEX with dwLength set, as the API requires.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut m) };
+    // "Page file" here is the commit limit: what an allocation can still get.
+    (ok != 0).then_some(m.avail_page_file)
+}
+
+#[cfg(not(windows))]
+fn available_commit() -> Option<u64> {
+    None
 }
 
 /// With `PIXELIFT_MODEL_LOG` set, sessions and timings are written to stderr.
@@ -324,6 +386,7 @@ impl Models {
         const SIZE: usize = 1024;
         const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
         const STD: [f32; 3] = [0.229, 0.224, 0.225];
+        memory_check(&registry::MATTING, MATTE_PEAK_BYTES)?;
         let hwc = matte::square_input(src, rect, SIZE)?;
         let mut chw = vec![0.0f32; 3 * SIZE * SIZE];
         for (i, px) in hwc.chunks_exact(3).enumerate() {
@@ -396,6 +459,19 @@ impl Models {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_the_machine_cannot_hold_is_refused_with_a_message() {
+        if cfg!(windows) {
+            assert!(available_commit().is_some_and(|b| b > 0));
+        }
+        assert!(memory_check(&registry::MATTING, 0).is_ok());
+        if available_commit().is_some() {
+            let e = memory_check(&registry::MATTING, u64::MAX / 4).expect_err("refused");
+            assert!(matches!(e, Error::Memory { .. }));
+            assert!(e.to_string().contains("đóng bớt ứng dụng"), "{e}");
+        }
+    }
 
     #[test]
     fn registry_is_complete_and_unique() {

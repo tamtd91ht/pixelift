@@ -1,17 +1,19 @@
 import { useState } from "react";
-import { Brush, Eraser, ImagePlus, Sparkles, Trash2, Undo2, Wand2, X } from "lucide-react";
+import { Brush, Download, Eraser, ImagePlus, Scissors, Sparkles, Trash2, Undo2, Wand2, X } from "lucide-react";
 import { useElapsed } from "../hooks/useElapsed";
 import { formatInt, formatMegapixels, splitPath } from "../lib/format";
 import { formatParam, GROUP_LABELS, isStepActive } from "../lib/recipe";
-import type { AiSettings, AssistantResult, DocInfo, OpSpec, PlanInfo, PreviewImage, Recipe } from "../lib/types";
+import type { AiSettings, AssistantResult, DocInfo, OpSpec, Placement, PlanInfo, PreviewImage, Recipe } from "../lib/types";
+import { LayerControls } from "./LayerControls";
 import { Histogram } from "./Histogram";
 import { Slider } from "./Slider";
 
 const EXAMPLES = [
   "Làm ảnh sáng và trong hơn",
-  "Ghép thêm một người đứng bên trái",
-  "Xoá vật thể thừa ở hậu cảnh",
-  "Đổi nền thành bãi biển lúc hoàng hôn",
+  "Ghép người ở ảnh tham chiếu vào bên trái",
+  "Xoá người đứng phía sau",
+  "Làm mờ hậu cảnh",
+  "Tách nền trong suốt",
 ];
 
 const MAX_REFERENCES = 3;
@@ -46,7 +48,10 @@ function pickExif(exif: Record<string, string>): Array<{ label: string; value: s
   return rows;
 }
 
-export type AssistantOutcome = Pick<AssistantResult, "kind" | "message" | "provider" | "model" | "changed_area_pct">;
+export type AssistantOutcome = Pick<
+  AssistantResult,
+  "kind" | "message" | "provider" | "model" | "changed_area_pct" | "needs_models" | "device"
+>;
 
 type Props = {
   info: DocInfo;
@@ -60,6 +65,12 @@ type Props = {
   autoBusy: boolean;
   aiUndoBusy: boolean;
   outcome: AssistantOutcome | null;
+  /** What the assistant is doing right now (from the backend), while busy. */
+  stage: string | null;
+  /** The subject inserted last, while it can still be moved. */
+  layer: Placement | null;
+  layerBusy: boolean;
+  removeBusy: boolean;
   plan: PlanInfo | null;
   brushOn: boolean;
   brushSize: number;
@@ -69,6 +80,8 @@ type Props = {
   onBrushSize: (size: number) => void;
   onBrushErase: (erase: boolean) => void;
   onClearMask: () => void;
+  onPlaceLayer: (placement: Placement) => void;
+  onRemovePainted: () => void;
   onRun: (instruction: string, referencePaths: string[]) => void;
   onAuto: () => void;
   onAiUndo: () => void;
@@ -98,8 +111,9 @@ export function AssistantPanel(p: Props) {
   else if (!p.uploadAllowed) blocked = "Bạn đã tắt việc gửi ảnh ra ngoài máy trong Cài đặt.";
   else if (!anyKey) blocked = "Cần khoá API của Claude hoặc của model sinh ảnh để dùng trợ lý.";
 
-  const busy = p.assistantBusy || p.autoBusy || p.aiUndoBusy;
+  const busy = p.assistantBusy || p.autoBusy || p.aiUndoBusy || p.layerBusy || p.removeBusy;
   const canRun = !blocked && !busy && instruction.trim() !== "";
+  const elapsedRemove = useElapsed(p.removeBusy);
 
   const addReference = async () => {
     if (picking || references.length >= MAX_REFERENCES) return;
@@ -212,7 +226,7 @@ export function AssistantPanel(p: Props) {
             <p className="muted small">
               {p.maskPct > 0
                 ? `Đã tô khoảng ${p.maskPct < 1 ? "<1" : Math.round(p.maskPct)}% khung hình. Phần còn lại sẽ được giữ nguyên.`
-                : "Không bắt buộc. Nếu không tô, AI có thể thay đổi toàn bộ ảnh."}
+                : "Không bắt buộc. Tô lên vật cần xoá, hoặc vùng AI được phép vẽ lại."}
             </p>
             {(p.brushOn || p.maskPct > 0) && (
               <div className="brushbar">
@@ -256,6 +270,18 @@ export function AssistantPanel(p: Props) {
                 </button>
               </div>
             )}
+            {p.maskPct > 0 && (
+              <button
+                type="button"
+                className="btn btn--small"
+                disabled={busy}
+                onClick={p.onRemovePainted}
+                title="Xoá vật trong vùng đã tô và dựng lại nền bằng model trên máy, không gửi ảnh đi đâu"
+              >
+                {p.removeBusy ? <span className="spinner" aria-hidden="true" /> : <Scissors size={13} aria-hidden="true" />}
+                {p.removeBusy ? `Đang xoá… ${elapsedRemove} giây` : "Xoá vùng đã tô (trên máy)"}
+              </button>
+            )}
           </div>
 
           <button
@@ -268,12 +294,15 @@ export function AssistantPanel(p: Props) {
             {p.assistantBusy ? <span className="spinner" aria-hidden="true" /> : <Wand2 size={16} aria-hidden="true" />}
             {p.assistantBusy ? `Đang thực hiện… ${elapsed} giây` : "Thực hiện"}
           </button>
-          {p.assistantBusy && (
-            <p className="muted small" role="status">
-              Chỉnh tông màu thường mất 10–40 giây; vẽ thêm, xoá hoặc ghép có thể mất một đến hai phút.
+          {(p.assistantBusy || p.removeBusy) && (
+            <p className="muted small stage-line" role="status">
+              {p.stage ?? "Chỉnh tông màu thường mất 10–40 giây; xoá, ghép hoặc đổi nền chạy trên máy mất thêm khoảng một phút."}
             </p>
           )}
 
+          {blocked && !claudeReady && p.maskPct > 0 && (
+            <p className="muted small">Không cần Claude: “Xoá vùng đã tô” chạy hoàn toàn trên máy.</p>
+          )}
           {blocked ? (
             <div className="notice">
               <p>{blocked}</p>
@@ -286,8 +315,9 @@ export function AssistantPanel(p: Props) {
               <p className="muted small privacy">
                 Khi bấm “Thực hiện”, bản thu nhỏ của ảnh
                 {references.length > 0 ? " và các ảnh tham chiếu" : ""} sẽ được gửi tới: <strong>{services.join(", ")}</strong>.
-                {!claudeReady && " Chưa cài Claude Code nên trợ lý không thể lập kế hoạch chỉnh tông màu."}
-                {!imageReady && " Chưa có khoá model sinh ảnh nên chưa thể vẽ thêm, xoá hay ghép."}
+                {!claudeReady && " Chưa cài Claude Code nên trợ lý không thể lập kế hoạch."}
+                {claudeReady && " Xoá vật, ghép người và đổi nền chạy bằng model trên máy."}
+                {!imageReady && " Chưa có khoá model sinh ảnh nên chưa thể vẽ thêm nội dung mới (ví dụ thêm một vật không có trong ảnh nào)."}
               </p>
             )
           )}
@@ -298,12 +328,22 @@ export function AssistantPanel(p: Props) {
           </button>
         </section>
 
-        {(p.outcome || info.revision > 0) && (
+        {(p.outcome || p.layer || info.revision > 0) && (
           <section className="section" aria-label="Kết quả trợ lý">
             <h3 className="section__title">Trợ lý trả lời</h3>
             {p.outcome && (
               <>
                 <p className="outcome">{p.outcome.message}</p>
+                {p.outcome.needs_models.length > 0 && (
+                  <div className="notice">
+                    <p>Việc này cần tải model chạy trên máy (một lần, tổng khoảng 250 MB). Ảnh không rời khỏi máy khi chạy model.</p>
+                    <button type="button" className="btn btn--small" onClick={p.onOpenSettings}>
+                      <Download size={13} aria-hidden="true" />
+                      Tải model trong Cài đặt
+                    </button>
+                  </div>
+                )}
+                {p.outcome.device && <p className="muted small">Model chạy trên máy ({p.outcome.device}); ảnh không được gửi đi để xử lý bước này.</p>}
                 {(p.outcome.provider || p.outcome.changed_area_pct !== null) && (
                   <p className="muted small">
                     {p.outcome.provider && `Model sinh ảnh: ${p.outcome.provider}${p.outcome.model ? ` (${p.outcome.model})` : ""}. `}
@@ -312,6 +352,9 @@ export function AssistantPanel(p: Props) {
                   </p>
                 )}
               </>
+            )}
+            {p.layer && (
+              <LayerControls placement={p.layer} busy={p.layerBusy} disabled={busy && !p.layerBusy} onPlace={p.onPlaceLayer} />
             )}
             {info.revision > 0 && (
               <div className="notice notice--neutral">

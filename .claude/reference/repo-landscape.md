@@ -48,6 +48,14 @@ Source: `D:/repo-ai-nhieu-sao.xlsx` (19 general AI repositories, star counts est
    cleared starter set is in the table below.
 6. **Generative editing is hosted-only on these machines**, opt-in per photo, behind one
    provider interface, and always composited back under a mask.
+7. **Local edits shipped (2026-12-07):** BiRefNet lite (fp32, MIT) for matting and MI-GAN pipeline
+   v2 (MIT) for inpainting, downloaded on demand with a SHA-256 check. MI-GAN alone left a soft,
+   invented-looking fill at full resolution, so it is only the low-resolution guide: PatchMatch
+   copies real patches of the photo into the hole (multi-scale, guide term at the coarsest level).
+   LaMa was not taken (208 MB, fixed 512² input; the guide plus PatchMatch already beats a 512²
+   fill upscaled). ISNet stays on hold for its licence. Salient matting is not instance
+   segmentation: a box that crosses a pole or rail takes part of it. MobileSAM is the candidate
+   to fix that.
 
 ## Rust and Tauri stack
 

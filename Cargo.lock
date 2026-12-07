@@ -3023,6 +3023,7 @@ dependencies = [
  "keyring",
  "pixelift-core",
  "pixelift-director",
+ "pixelift-models",
  "serde",
  "serde_json",
  "tauri",

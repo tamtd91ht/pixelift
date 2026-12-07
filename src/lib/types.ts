@@ -134,14 +134,63 @@ export type AssistantRequest = {
 };
 
 export type AssistantResult = {
-  kind: "adjust" | "generate" | "both" | "none";
+  kind: "adjust" | "generate" | "both" | "local" | "none";
   message: string;
   plan: PlanResult | null;
   info: DocInfo | null;
   provider: string | null;
   model: string | null;
   changed_area_pct: number | null;
+  /** Ids of local models the plan needs that are not installed yet. */
+  needs_models: string[];
+  /** Set after a subject was inserted; `placeLayer` can change it. */
+  layer: Placement | null;
+  /** Where the local models ran: "CPU" or "DirectML". */
+  device: string | null;
 };
+
+/** Where and how an inserted subject sits. Fractions are of the photo. */
+export type Placement = {
+  x: number;
+  foot_y: number;
+  height: number;
+  flip: boolean;
+  /** -1 light from the left, 0 front, 1 from the right. */
+  light_x: number;
+  /** 0..1 */
+  shadow: number;
+  /** 0..1 */
+  harmonize: number;
+  /** EV, -2..2 */
+  ev: number;
+  /** -1 cooler .. 1 warmer */
+  warmth: number;
+};
+
+export type LayerResult = { info: DocInfo; placement: Placement; note: string };
+
+export type RemoveResult = { info: DocInfo; message: string };
+
+export type ModelStatus = {
+  id: string;
+  label: string;
+  purpose: string;
+  file: string;
+  bytes: number;
+  licence: string;
+  source: string;
+  installed: boolean;
+  /** "CPU" / "DirectML" once loaded; null before. */
+  device: string | null;
+};
+
+export type ModelsInfo = {
+  models: ModelStatus[];
+  folder: string;
+  gpu_note: string | null;
+};
+
+export type ModelProgress = { id: string; done: number; total: number };
 
 export type ProviderInfo = {
   id: string;

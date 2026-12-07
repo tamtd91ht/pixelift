@@ -13,7 +13,11 @@ import type {
   ExportOptions,
   ExportProgress,
   ExportReport,
+  ModelProgress,
+  ModelsInfo,
+  ModelStatus,
   OpSpec,
+  Placement,
   PlanResult,
   PreviewImage,
   Recipe,
@@ -25,6 +29,39 @@ import type {
 const SAMPLE_PATH = "mock://sample/anh-mau.jpg";
 export const MOCK_SAMPLE_PATH = SAMPLE_PATH;
 const PREVIEW_LONG_EDGE = 1600;
+
+const MOCK_MODELS: Array<Omit<ModelStatus, "installed" | "device">> = [
+  {
+    id: "matting",
+    label: "Tách chủ thể (BiRefNet lite)",
+    purpose: "Tách người hoặc vật khỏi nền.",
+    file: "birefnet_lite.onnx",
+    bytes: 224_005_088,
+    licence: "MIT",
+    source: "github.com/ZhengPeng7/BiRefNet",
+  },
+  {
+    id: "inpaint",
+    label: "Dựng lại vùng xoá (MI-GAN)",
+    purpose: "Lấp vùng vừa xoá bằng nền hợp lý.",
+    file: "migan_pipeline_v2.onnx",
+    bytes: 28_079_181,
+    licence: "MIT",
+    source: "github.com/Picsart-AI-Research/MI-GAN",
+  },
+];
+
+const DEFAULT_PLACEMENT: Placement = {
+  x: 0.5,
+  foot_y: 0.95,
+  height: 0.5,
+  flip: false,
+  light_x: 0,
+  shadow: 0.5,
+  harmonize: 0.7,
+  ev: 0,
+  warmth: 0,
+};
 
 const SCHEMA: OpSpec[] = [
   {
@@ -659,6 +696,10 @@ export function createMockBackend(): Backend {
     return structuredClone(d.info);
   };
   const progressListeners = new Set<(p: ExportProgress) => void>();
+  const modelListeners = new Set<(p: ModelProgress) => void>();
+  const stageListeners = new Set<(stage: string) => void>();
+  const installed = new Set<string>();
+  const cancelled = new Set<string>();
 
   const requireDoc = (): MockDoc => {
     if (!doc) throw "Chưa mở ảnh nào.";
@@ -783,6 +824,9 @@ export function createMockBackend(): Backend {
             provider: null,
             model: null,
             changed_area_pct: null,
+            needs_models: [],
+            layer: null,
+            device: null,
           };
         }
         const plan = autoPlan(measure(d.base), recipe.seed);
@@ -811,6 +855,51 @@ export function createMockBackend(): Backend {
           provider: null,
           model: null,
           changed_area_pct: null,
+          needs_models: [],
+          layer: null,
+          device: null,
+        };
+      }
+
+      if (/xoá|xóa|ghép|nền/i.test(wish)) {
+        const isInsert = /ghép/i.test(wish);
+        const missing = MOCK_MODELS.filter((m) => !installed.has(m.id) && (m.id === "matting" || /xoá|xóa/i.test(wish))).map(
+          (m) => m.id,
+        );
+        if (missing.length > 0) {
+          return {
+            kind: "local",
+            message: "(Giả lập) Việc này chạy bằng model trên máy, nhưng model chưa được tải. Mở Cài đặt › Model trên máy để tải.",
+            plan: null,
+            info: null,
+            provider: null,
+            model: null,
+            changed_area_pct: null,
+            needs_models: missing,
+            layer: null,
+            device: null,
+          };
+        }
+        for (const stage of ["Claude đang xem ảnh…", "Đang tách chủ thể…", "Đang dựng lại vùng…"]) {
+          for (const cb of stageListeners) cb(stage);
+          await delay(600);
+        }
+        const gen = await fakeGenerate(d.base, request.mask_png_base64, d.undo.length + 1);
+        d.undo.push(d.base);
+        d.base = gen.image;
+        return {
+          kind: "local",
+          message: isInsert
+            ? "(Giả lập) Đã ghép chủ thể ở ảnh tham chiếu vào bên trái, khớp ánh sáng và thêm bóng đổ."
+            : `(Giả lập) Đã thực hiện "${wish}" bằng model trên máy.`,
+          plan: null,
+          info: refreshInfo(d),
+          provider: null,
+          model: null,
+          changed_area_pct: null,
+          needs_models: [],
+          layer: isInsert ? { ...DEFAULT_PLACEMENT, x: 0.28 } : null,
+          device: "CPU",
         };
       }
 
@@ -823,6 +912,9 @@ export function createMockBackend(): Backend {
           provider: null,
           model: null,
           changed_area_pct: null,
+          needs_models: [],
+          layer: null,
+          device: null,
         };
       }
       const gen = await fakeGenerate(d.base, request.mask_png_base64, d.undo.length + 1);
@@ -841,7 +933,70 @@ export function createMockBackend(): Backend {
         provider: provider ? provider.label : imageProvider,
         model: models[imageProvider] || (provider ? provider.default_model : null),
         changed_area_pct: gen.changedPct,
+        needs_models: [],
+        layer: null,
+        device: null,
       };
+    },
+
+    async modelsStatus(): Promise<ModelsInfo> {
+      await delay(60);
+      return {
+        models: MOCK_MODELS.map((m) => ({ ...m, installed: installed.has(m.id), device: installed.has(m.id) ? "CPU" : null })),
+        folder: "C:\Users\(giả lập)\AppData\Local\Pixelift\models",
+        gpu_note: null,
+      };
+    },
+
+    async modelDownload(id) {
+      const spec = MOCK_MODELS.find((m) => m.id === id);
+      if (!spec) throw `Không có model "${id}".`;
+      cancelled.delete(id);
+      const steps = 20;
+      for (let i = 1; i <= steps; i++) {
+        await delay(120);
+        if (cancelled.has(id)) throw "Đã huỷ tải model.";
+        for (const cb of modelListeners) cb({ id, done: Math.round((spec.bytes * i) / steps), total: spec.bytes });
+      }
+      installed.add(id);
+    },
+
+    async modelCancel(id) {
+      cancelled.add(id);
+    },
+
+    async modelRemove(id) {
+      await delay(60);
+      installed.delete(id);
+    },
+
+    async placeLayer(placement) {
+      const d = requireDoc();
+      await delay(400);
+      return { info: refreshInfo(d), placement, note: "(Giả lập) Đã ghép lại chủ thể." };
+    },
+
+    async removePainted(maskPngBase64) {
+      const d = requireDoc();
+      if (!installed.has("matting") || !installed.has("inpaint")) throw "Cần tải model trên máy trước (Cài đặt › Model trên máy).";
+      for (const stage of ["Đang tách vật trong vùng tô…", "Đang dựng lại nền…"]) {
+        for (const cb of stageListeners) cb(stage);
+        await delay(700);
+      }
+      const gen = await fakeGenerate(d.base, maskPngBase64, d.undo.length + 1);
+      d.undo.push(d.base);
+      d.base = gen.image;
+      return { info: refreshInfo(d), message: "(Giả lập) Đã xoá vật trong vùng tô và dựng lại nền bằng chính kết cấu của ảnh." };
+    },
+
+    async onModelProgress(cb): Promise<Unlisten> {
+      modelListeners.add(cb);
+      return () => modelListeners.delete(cb);
+    },
+
+    async onAssistantStage(cb): Promise<Unlisten> {
+      stageListeners.add(cb);
+      return () => stageListeners.delete(cb);
     },
 
     async aiUndo() {

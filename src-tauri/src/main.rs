@@ -6,6 +6,7 @@
 
 mod assistant;
 mod keys;
+mod local;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,8 @@ pub struct Doc {
     pub undo: Vec<Arc<Raster>>,
     /// Changes whenever another file is opened, so a slow task can tell its photo is gone.
     pub generation: u64,
+    /// The subject the assistant placed last, while it can still be moved.
+    pub layer: Option<local::Layer>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -56,6 +59,10 @@ pub struct AppState {
     pub settings_path: OnceLock<PathBuf>,
     pub runtime: OnceLock<RuntimeProfile>,
     pub generation: Mutex<u64>,
+    /// Where local model files live (the app's local data folder).
+    pub models_dir: OnceLock<PathBuf>,
+    pub models: OnceLock<Arc<pixelift_models::Models>>,
+    pub downloads: local::Downloads,
 }
 
 #[derive(Serialize)]
@@ -159,6 +166,7 @@ async fn open_image(path: String, state: State<'_, AppState>) -> Result<DocInfo,
         revision: 0,
         undo: Vec::new(),
         generation,
+        layer: None,
     };
     let info = doc_info(&doc);
     *state.doc.lock().map_err(err)? = Some(doc);
@@ -196,6 +204,7 @@ fn ai_undo(state: State<'_, AppState>) -> Result<DocInfo, String> {
     doc.base = previous;
     doc.proxy = Arc::new(proxy);
     doc.revision = doc.revision.saturating_sub(1);
+    doc.layer = None;
     Ok(doc_info(doc))
 }
 
@@ -448,6 +457,18 @@ fn main() {
                 }
                 let _ = state.settings_path.set(path);
             }
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                let _ = state.models_dir.set(dir.join("models"));
+            }
+            // Probe the machine (to know whether a discrete GPU is there), then load the installed
+            // models in the background so the first local edit does not wait for them.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let state = handle.state::<AppState>();
+                let p = pixelift_core::runtime::probe();
+                let _ = state.runtime.set(p);
+                local::warm_in_background(&state);
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -467,6 +488,12 @@ fn main() {
             claude_setup_token,
             save_recipe,
             load_recipe,
+            local::models_status,
+            local::model_download,
+            local::model_cancel,
+            local::model_remove,
+            local::place_layer,
+            local::remove_painted,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pixelift"); // pixelift-allow: panic-in-engine application entry point, nothing to recover to

@@ -994,3 +994,70 @@
 .modal:focus-visible {
   outline: none;
 }
+
+.layerbox {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+}
+.layerbox .subsection__head {
+  gap: 6px;
+}
+.layerbox .subsection__head .section__subtitle {
+  margin-right: auto;
+}
+.layerbox__row {
+  display: grid;
+  grid-template-columns: 112px 1fr 64px;
+  align-items: center;
+  gap: 6px;
+}
+.layerbox__label,
+.layerbox__value {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.layerbox__value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.stage-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.model-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.model-row:last-child {
+  border-bottom: none;
+}
+.model-row__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.model-row__name {
+  font-weight: 600;
+  margin-right: auto;
+}
+.progress {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+.progress__bar {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s linear;
+}

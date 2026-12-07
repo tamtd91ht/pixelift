@@ -18,7 +18,12 @@ import type {
   ExportOptions,
   ExportProgress,
   ExportReport,
+  LayerResult,
+  ModelProgress,
+  ModelsInfo,
   OpSpec,
+  Placement,
+  RemoveResult,
   PlanResult,
   PreviewImage,
   Recipe,
@@ -59,6 +64,16 @@ export interface Backend {
   saveRecipe(path: string, recipe: Recipe): Promise<void>;
   loadRecipe(path: string): Promise<Recipe>;
 
+  /** Local models: status, download (progress via onModelProgress), cancel, remove. */
+  modelsStatus(): Promise<ModelsInfo>;
+  modelDownload(id: string): Promise<void>;
+  modelCancel(id: string): Promise<void>;
+  modelRemove(id: string): Promise<void>;
+  /** Move or restyle the subject the assistant inserted last. */
+  placeLayer(placement: Placement): Promise<LayerResult>;
+  /** Remove what the user painted, on this machine, without Claude. */
+  removePainted(maskPngBase64: string): Promise<RemoveResult>;
+
   /** File dialogs. Resolve to null when the user cancels. */
   pickImage(): Promise<string | null>;
   pickRecipeToOpen(): Promise<string | null>;
@@ -66,6 +81,9 @@ export interface Backend {
   pickExportPath(defaultPath: string, format: ExportFormat): Promise<string | null>;
 
   onExportProgress(cb: (p: ExportProgress) => void): Promise<Unlisten>;
+  onModelProgress(cb: (p: ModelProgress) => void): Promise<Unlisten>;
+  /** What a long assistant task is doing now (Vietnamese). */
+  onAssistantStage(cb: (stage: string) => void): Promise<Unlisten>;
   onFileDrop(cb: (e: DropEvent) => void): Promise<Unlisten>;
 }
 
@@ -103,6 +121,12 @@ const tauriBackend: Backend = {
   claudeSetupToken: () => invoke<void>("claude_setup_token"),
   saveRecipe: (path, recipe) => invoke<void>("save_recipe", { path, recipe }),
   loadRecipe: (path) => invoke<Recipe>("load_recipe", { path }),
+  modelsStatus: () => invoke<ModelsInfo>("models_status"),
+  modelDownload: (id) => invoke<void>("model_download", { id }),
+  modelCancel: (id) => invoke<void>("model_cancel", { id }),
+  modelRemove: (id) => invoke<void>("model_remove", { id }),
+  placeLayer: (placement) => invoke<LayerResult>("place_layer", { placement }),
+  removePainted: (maskPngBase64) => invoke<RemoveResult>("remove_painted", { maskPngBase64 }),
 
   pickImage: async () => {
     const res = await open({
@@ -132,6 +156,8 @@ const tauriBackend: Backend = {
     save({ title: "Xuất ảnh", defaultPath, filters: [EXPORT_FILTERS[format]] }),
 
   onExportProgress: (cb) => listen<ExportProgress>("export-progress", (e) => cb(e.payload)),
+  onModelProgress: (cb) => listen<ModelProgress>("model-progress", (e) => cb(e.payload)),
+  onAssistantStage: (cb) => listen<string>("assistant-stage", (e) => cb(e.payload)),
   onFileDrop: (cb) =>
     getCurrentWebview().onDragDropEvent((e) => {
       const p = e.payload;
