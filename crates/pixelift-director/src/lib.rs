@@ -1,6 +1,7 @@
 //! The part of Pixelift that talks to models.
 //!
-//! [`claude`] asks Claude to look at the photo and write a plan. [`providers`] sends a photo to a
+//! [`claude`] defines what Claude is asked and must answer; [`claude_code`] carries the request
+//! through the Claude Code CLI with the user's `claude setup-token` token. [`providers`] sends a photo to a
 //! hosted image model for edits that need invented pixels. Nothing here touches the user's files:
 //! callers pass already downscaled, metadata-free image bytes, and get bytes back.
 //!
@@ -8,6 +9,7 @@
 //! around them could not be exercised against the live services when this was written.
 
 pub mod claude;
+pub mod claude_code;
 pub mod providers;
 
 use std::time::Duration;

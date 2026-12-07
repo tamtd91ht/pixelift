@@ -12,8 +12,11 @@ Claude is the main intelligence of Pixelift. It looks at the photo, understands 
 wants, decides what to do, and judges whether the result is good. The engine is its hands: it
 executes exact, repeatable operations. Other models are tools that Claude chooses to call.
 
-Before writing or changing any code that calls the Claude API, load the `claude-api` skill and
-follow it for current model ids, SDK choice, image limits, structured output, caching and prices.
+Claude is called only through the Claude Code CLI (`crates/pixelift-director/src/claude_code.rs`):
+`claude -p` with stream-json input (images as base64 blocks), `--json-schema` for the plan, no tools,
+no settings or MCP, a clean environment, and the user's `claude setup-token` token in
+`CLAUDE_CODE_OAUTH_TOKEN`. Model choices are the CLI aliases (opus, sonnet, haiku, fable). Before
+changing the prompt or schema, load the `claude-api` skill for image limits and structured output.
 Do not write those from memory.
 
 ## The loop
@@ -55,6 +58,6 @@ Do not write those from memory.
   views rather than originals, and strip metadata from what is sent.
 - Cache the long, stable part of the prompt (operation schema, style rules). Batch similar photos
   under one plan where the user wants a consistent set.
-- No network or no key: the app still opens, applies saved recipes and manual sliders, and says
+- No network, no Claude Code or no token: the app still opens, applies saved recipes and manual sliders, and says
   that the assistant is unavailable. Planning never blocks basic editing.
 - Prompts are versioned files under `prompts/`, tested against the golden set like code.

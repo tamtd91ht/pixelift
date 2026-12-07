@@ -5,7 +5,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assistant;
-mod console;
 mod keys;
 
 use std::collections::BTreeMap;
@@ -18,7 +17,7 @@ use pixelift_core::recipe::Recipe;
 use pixelift_core::runtime::RuntimeProfile;
 use pixelift_core::source::{Raster, Source};
 use pixelift_core::{PREVIEW_LONG_EDGE, ops, pipeline};
-use pixelift_director::{claude, providers};
+use pixelift_director::{claude_code, providers};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 
@@ -45,9 +44,6 @@ pub struct Doc {
 pub struct Settings {
     #[serde(default)]
     pub image_provider: String,
-    /// How Claude requests authenticate: "key" (API key, the default) or "console" (`ant` sign-in).
-    #[serde(default)]
-    pub claude_auth: String,
     /// Model overrides keyed by "claude" or a provider id. Missing or empty means the default.
     #[serde(default)]
     pub models: BTreeMap<String, String>,
@@ -254,20 +250,27 @@ async fn runtime_profile(state: State<'_, AppState>) -> Result<RuntimeInfo, Stri
             state.runtime.get_or_init(|| p).clone()
         }
     };
-    let ready = claude_ready(&*state.settings.lock().map_err(err)?);
+    let ready = claude_ready();
     Ok(RuntimeInfo { profile, claude_key_set: ready, version: env!("CARGO_PKG_VERSION") })
 }
 
 #[derive(Serialize)]
 struct ClaudeInfo {
-    /// Claude can be called: an API key is saved, or Console sign-in is chosen and `ant` exists.
+    /// Claude can be called: the Claude Code CLI is installed.
     key_set: bool,
-    /// An API key is saved in the credential store.
-    api_key_saved: bool,
-    /// "key" or "console".
-    auth: &'static str,
+    /// A token is saved: masked (`sk-ant-oat01-…AbCd`), never the token itself.
+    token: Option<String>,
+    /// Path of the Claude Code CLI, if found.
+    cli_path: Option<String>,
+    models: Vec<ModelChoice>,
     model: String,
     default_model: &'static str,
+}
+
+#[derive(Serialize)]
+struct ModelChoice {
+    id: &'static str,
+    hint: &'static str,
 }
 
 #[derive(Serialize)]
@@ -288,32 +291,14 @@ struct AiSettings {
     providers: Vec<ProviderInfo>,
 }
 
-const OAUTH_TOKEN_PASTED: &str = concat!(
-    "Đây là token đăng nhập (OAuth), không phải khoá API. Claude API nhận khoá dạng sk-ant-api… ",
-    "tạo tại console.anthropic.com, hoặc chọn “Đăng nhập Claude Console” trong Cài đặt. ",
-    "Token của gói Claude Pro/Max chỉ dùng được trong Claude Code và các ứng dụng của Anthropic."
-);
-
-pub fn uses_console(settings: &Settings) -> bool {
-    settings.claude_auth == "console"
+/// Where Claude runs: the Claude Code CLI, found once per call (cheap: a few file checks).
+pub fn claude_cli() -> Option<std::path::PathBuf> {
+    claude_code::find_claude()
 }
 
-/// Whether Claude can be called, without running anything slow (the sign-in is checked on use).
-pub fn claude_ready(settings: &Settings) -> bool {
-    if uses_console(settings) { console::find_ant().is_some() } else { keys::is_set("claude") }
-}
-
-/// Credentials for one Claude request. Runs `ant` in console mode, so call it off the UI thread.
-pub fn claude_auth(settings: &Settings) -> Result<Option<claude::Auth>, String> {
-    if uses_console(settings) {
-        console::access_token().map(|t| Some(claude::Auth::Bearer(t)))
-    } else {
-        match keys::get("claude") {
-            // Saved by an earlier version, which accepted anything: never send it as a key.
-            Some(k) if k.starts_with("sk-ant-oat") => Err(format!("{OAUTH_TOKEN_PASTED} Hãy xoá token đã lưu.")),
-            other => Ok(other.map(claude::Auth::ApiKey)),
-        }
-    }
+/// Claude can be called: the CLI is installed (it then uses the saved token, or its own sign-in).
+pub fn claude_ready() -> bool {
+    claude_cli().is_some()
 }
 
 /// The provider to use: the saved choice, else the first one that has a key, else the first.
@@ -328,11 +313,12 @@ fn ai_settings(state: State<'_, AppState>) -> Result<AiSettings, String> {
     let model = |id: &str| s.models.get(id).cloned().unwrap_or_default();
     Ok(AiSettings {
         claude: ClaudeInfo {
-            key_set: claude_ready(&s),
-            api_key_saved: keys::is_set("claude"),
-            auth: if uses_console(&s) { "console" } else { "key" },
+            key_set: claude_ready(),
+            token: keys::get("claude").map(|t| claude_code::mask_token(&t)),
+            cli_path: claude_cli().map(|p| p.to_string_lossy().into_owned()),
+            models: claude_code::MODELS.iter().map(|&(id, hint)| ModelChoice { id, hint }).collect(),
             model: model("claude"),
-            default_model: claude::DEFAULT_MODEL,
+            default_model: claude_code::DEFAULT_MODEL,
         },
         image_provider: chosen_provider(&s).id.to_string(),
         providers: providers::registry()
@@ -360,8 +346,9 @@ fn set_provider_key(provider: String, key: String) -> Result<(), String> {
         return Err(format!("Dịch vụ không được hỗ trợ: {provider}"));
     }
     let key = key.trim();
-    if provider == "claude" && key.starts_with("sk-ant-oat") {
-        return Err(OAUTH_TOKEN_PASTED.into());
+    if provider == "claude" && !key.is_empty() && !claude_code::looks_like_token(key) {
+        return Err("Không phải token Claude. Dán token sk-ant-oat… lấy từ lệnh `claude setup-token`                     (hoặc khoá API sk-ant-api…)."
+            .into());
     }
     keys::set(&provider, key)
 }
@@ -376,24 +363,28 @@ fn save_settings(state: &AppState, s: &Settings) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-fn set_claude_auth(mode: String, state: State<'_, AppState>) -> Result<(), String> {
-    if mode != "key" && mode != "console" {
-        return Err(format!("Cách đăng nhập không hợp lệ: {mode}"));
-    }
-    let mut s = state.settings.lock().map_err(err)?;
-    s.claude_auth = mode;
-    save_settings(&state, &s)
+#[derive(Serialize)]
+struct ClaudeCheck {
+    model: String,
+    /// "token" when the saved token was used, "cli" when the CLI used its own sign-in.
+    via: &'static str,
 }
 
+/// Send one tiny request through the Claude Code CLI to prove the connection works.
 #[tauri::command]
-async fn claude_console_status() -> Result<console::ConsoleStatus, String> {
-    blocking(|| Ok(console::status())).await
+async fn claude_check(state: State<'_, AppState>) -> Result<ClaudeCheck, String> {
+    let bin = claude_cli().ok_or(claude_code::NO_CLI)?;
+    let model = state.settings.lock().map_err(err)?.models.get("claude").cloned().unwrap_or_default();
+    let token = keys::get("claude").unwrap_or_default();
+    let via = if token.is_empty() { "cli" } else { "token" };
+    let model = blocking(move || claude_code::check(&bin, &token, &model).map_err(err)).await?;
+    Ok(ClaudeCheck { model, via })
 }
 
+/// Open a terminal running `claude setup-token`.
 #[tauri::command]
-fn claude_console_login() -> Result<(), String> {
-    console::open_login()
+fn claude_setup_token() -> Result<(), String> {
+    claude_code::open_setup_token(&claude_cli().ok_or(claude_code::NO_CLI)?)
 }
 
 #[tauri::command]
@@ -472,9 +463,8 @@ fn main() {
             ai_settings,
             set_provider_key,
             set_ai_options,
-            set_claude_auth,
-            claude_console_status,
-            claude_console_login,
+            claude_check,
+            claude_setup_token,
             save_recipe,
             load_recipe,
         ])

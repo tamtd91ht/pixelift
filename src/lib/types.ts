@@ -153,17 +153,20 @@ export type ProviderInfo = {
   key_url: string;
 };
 
-/** "key": Claude Console API key. "console": sign-in through Anthropic's `ant` CLI. */
-export type ClaudeAuth = "key" | "console";
+export type ModelChoice = { id: string; hint: string };
 
-export type ConsoleStatus = { ant_path: string | null; signed_in: boolean; detail: string };
+/** Result of a test request through the Claude Code CLI. */
+export type ClaudeCheck = { model: string; via: "token" | "cli" };
 
 export type AiSettings = {
   claude: {
-    /** Claude can be called (API key saved, or Console sign-in chosen and `ant` installed). */
+    /** Claude can be called: the Claude Code CLI is installed. */
     key_set: boolean;
-    api_key_saved: boolean;
-    auth: ClaudeAuth;
+    /** The saved `claude setup-token` token, masked; null when none is saved. */
+    token: string | null;
+    /** Where the Claude Code CLI was found. */
+    cli_path: string | null;
+    models: ModelChoice[];
     model: string;
     default_model: string;
   };

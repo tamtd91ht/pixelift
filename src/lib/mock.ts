@@ -621,9 +621,6 @@ export function createMockBackend(): Backend {
   const keys = new Set<string>();
   const models: Record<string, string> = {};
   let imageProvider = "mock-banana";
-  let claudeAuth: "key" | "console" = "key";
-  let consoleSignedIn = false;
-  const claudeReady = () => (claudeAuth === "console" ? consoleSignedIn : keys.has("claude"));
   const PROVIDERS = [
     {
       id: "mock-banana",
@@ -642,11 +639,16 @@ export function createMockBackend(): Backend {
   ];
   const settings = (): AiSettings => ({
     claude: {
-      key_set: claudeReady(),
-      api_key_saved: keys.has("claude"),
-      auth: claudeAuth,
+      key_set: true,
+      token: keys.has("claude") ? "sk-ant-oat01-…mock" : null,
+      cli_path: "C:\\mock\\claude.exe",
+      models: [
+        { id: "opus", hint: "Giỏi nhất" },
+        { id: "sonnet", hint: "Cân bằng" },
+        { id: "haiku", hint: "Nhanh nhất" },
+      ],
       model: models["claude"] ?? "",
-      default_model: "claude-default",
+      default_model: "opus",
     },
     image_provider: imageProvider,
     providers: PROVIDERS.map((p) => ({ ...p, key_set: keys.has(p.id), model: models[p.id] ?? "" })),
@@ -671,7 +673,7 @@ export function createMockBackend(): Backend {
     cpu: "CPU giả lập",
     cores: navigator.hardwareConcurrency || 4,
     ram_gb: 16,
-    claude_key_set: claudeReady(),
+    claude_key_set: true,
     version: "0.1.0-mock",
   });
 
@@ -764,7 +766,7 @@ export function createMockBackend(): Backend {
 
     async assistantRequest(request: AssistantRequest, recipe): Promise<AssistantResult> {
       const d = requireDoc();
-      const hasClaude = claudeReady();
+      const hasClaude = true;
       const hasImage = keys.has(imageProvider);
       if (!hasClaude && !hasImage) throw "Chưa có khoá API nào. Hãy thêm khoá trong phần Cài đặt.";
       const wish = request.instruction.trim();
@@ -775,7 +777,7 @@ export function createMockBackend(): Backend {
         if (!hasClaude) {
           return {
             kind: "none",
-            message: "Yêu cầu này là chỉnh tông/màu, cần Claude để lập kế hoạch. Hãy thêm khoá Claude trong Cài đặt.",
+            message: "Yêu cầu này là chỉnh tông/màu, cần Claude để lập kế hoạch. Hãy cài Claude Code.",
             plan: null,
             info: null,
             provider: null,
@@ -900,23 +902,13 @@ export function createMockBackend(): Backend {
       for (const [k, v] of Object.entries(newModels)) models[k] = v.trim();
     },
 
-    async setClaudeAuth(mode) {
-      await delay(80);
-      claudeAuth = mode;
+    async claudeCheck() {
+      await delay(600);
+      return { model: models["claude"] || "opus", via: keys.has("claude") ? "token" : "cli" };
     },
 
-    async claudeConsoleStatus() {
-      await delay(400);
-      return {
-        ant_path: "C:\mock\ant.exe",
-        signed_in: consoleSignedIn,
-        detail: consoleSignedIn ? "Đã đăng nhập Claude Console." : "Chưa đăng nhập Claude Console.",
-      };
-    },
-
-    async claudeConsoleLogin() {
-      await delay(200);
-      consoleSignedIn = true; // the mock pretends the browser sign-in succeeded
+    async claudeSetupToken() {
+      await delay(100);
     },
 
     async saveRecipe(path, recipe) {

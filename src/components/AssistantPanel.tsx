@@ -286,7 +286,7 @@ export function AssistantPanel(p: Props) {
               <p className="muted small privacy">
                 Khi bấm “Thực hiện”, bản thu nhỏ của ảnh
                 {references.length > 0 ? " và các ảnh tham chiếu" : ""} sẽ được gửi tới: <strong>{services.join(", ")}</strong>.
-                {!claudeReady && " Chưa có khoá Claude nên trợ lý không thể lập kế hoạch chỉnh tông màu."}
+                {!claudeReady && " Chưa cài Claude Code nên trợ lý không thể lập kế hoạch chỉnh tông màu."}
                 {!imageReady && " Chưa có khoá model sinh ảnh nên chưa thể vẽ thêm, xoá hay ghép."}
               </p>
             )

@@ -22,24 +22,24 @@ Claude xem ảnh và lên kế hoạch, engine Rust thực hiện chính xác ng
 Chạy `Pixelift_0.1.0_x64-setup.exe` (tạo bằng `pnpm tauri build`, nằm trong
 `target/release/bundle/nsis/`). Cài cho người dùng hiện tại, không cần quyền quản trị.
 
-## Khoá API
+## Kết nối Claude và khoá dịch vụ tạo ảnh
 
-Mở **Cài đặt** trong ứng dụng:
+Pixelift gọi Claude qua **Claude Code** (công cụ dòng lệnh `claude`), dùng gói Claude Pro/Max của bạn:
 
-| Dịch vụ | Dùng cho | Lấy khoá |
-|---|---|---|
-| Claude (Anthropic) | Xem ảnh, lên kế hoạch chỉnh sửa | https://console.anthropic.com/ |
-| Google Gemini / OpenAI / Black Forest Labs (chọn một) | Ghép, thêm, xoá, đổi nền | xem liên kết trong Cài đặt |
+1. Cài Claude Code: https://claude.com/claude-code
+2. Mở **Cài đặt** trong Pixelift, bấm **Lấy token (claude setup-token)**. Một cửa sổ dòng lệnh mở ra;
+   đăng nhập trong trình duyệt rồi chép token `sk-ant-oat…` nó in ra.
+3. Dán token vào ô **Token Claude**, bấm **Lưu**, rồi **Kiểm tra kết nối**.
 
-Thay cho khoá Claude, có thể chọn **Đăng nhập Claude Console**: cần công cụ `ant` của Anthropic
-(`go install github.com/anthropics/anthropic-cli/v2/cmd/ant@latest`, hoặc bản Windows tại
-https://github.com/anthropics/anthropic-cli/releases). Bấm "Đăng nhập", duyệt trong trình duyệt;
-Pixelift xin token mới từ `ant` trước mỗi yêu cầu. Token gói Claude Pro/Max (`sk-ant-oat…`) không
-dùng được cho ứng dụng này.
+Không lưu token thì Pixelift dùng tài khoản Claude Code đang đăng nhập sẵn trên máy. Model chọn
+theo tên gọi tắt của Claude Code: `opus` (mặc định), `sonnet`, `haiku`, `fable`.
 
-Khoá được lưu trong Windows Credential Manager, không nằm trong tệp nào của ứng dụng. Ảnh chỉ
-được gửi đi khi bạn bấm gửi yêu cầu cho trợ lý, dưới dạng bản thu nhỏ đã bỏ metadata. Không có
-khoá, phần chỉnh tay, tự động nâng cấp và xuất ảnh vẫn dùng bình thường.
+Việc ghép, thêm, xoá vật thể và đổi nền cần thêm khoá của một dịch vụ tạo ảnh (Google Gemini,
+OpenAI hoặc Black Forest Labs, chọn một trong Cài đặt).
+
+Token và khoá được lưu trong Windows Credential Manager, không nằm trong tệp nào của ứng dụng. Ảnh
+chỉ được gửi đi khi bạn bấm gửi yêu cầu cho trợ lý, dưới dạng bản thu nhỏ đã bỏ metadata. Không có
+Claude Code, phần chỉnh tay, tự động nâng cấp và xuất ảnh vẫn dùng bình thường.
 
 ## Phát triển
 
@@ -58,5 +58,5 @@ rules, skills, hooks và agents chuyên cho xử lý ảnh khi làm việc với
 ## Giới hạn hiện tại
 
 Chưa có cắt/xoay, chỉnh cục bộ bằng cọ, RAW/HEIC, xuất 16-bit, model chạy tại máy (upscale, tách
-nền). Phần gọi Claude và các dịch vụ tạo ảnh được viết theo tài liệu chính thức và có kiểm thử
-ngoại tuyến, nhưng chưa được chạy với dịch vụ thật tại thời điểm phát hành bản đầu.
+nền). Phần gọi Claude qua Claude Code đã chạy thật. Các dịch vụ tạo ảnh được viết theo tài liệu chính
+thức và có kiểm thử ngoại tuyến, nhưng chưa được chạy với dịch vụ thật.

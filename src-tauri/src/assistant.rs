@@ -15,7 +15,7 @@ use pixelift_core::recipe::Recipe;
 use pixelift_core::source::{self, Pixels, Raster};
 use pixelift_core::{PREVIEW_LONG_EDGE, export, pipeline};
 use pixelift_director::providers::{self, EditInput, ProviderSpec};
-use pixelift_director::{ImageBytes, claude};
+use pixelift_director::{ImageBytes, claude, claude_code};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -202,13 +202,12 @@ pub async fn assistant_request(
     let settings = state.settings.lock().map_err(err)?.clone();
     let spec = chosen_provider(&settings);
     let provider_key = keys::get(spec.id);
-    let claude_key = {
-        let s = settings.clone();
-        blocking(move || crate::claude_auth(&s)).await?
-    };
-    if claude_key.is_none() && provider_key.is_none() {
-        return Err("Chưa có khoá API. Mở Cài đặt để nhập khoá Claude (và khoá một dịch vụ tạo ảnh nếu muốn ghép, thêm, xoá vật thể).".into());
+    let claude_bin = crate::claude_cli();
+    if claude_bin.is_none() && provider_key.is_none() {
+        return Err(format!("{} Hoặc nhập khoá một dịch vụ tạo ảnh trong Cài đặt.", claude_code::NO_CLI));
     }
+    // The saved `claude setup-token` token; empty means the CLI uses its own sign-in.
+    let claude_token = keys::get("claude").unwrap_or_default();
     let model_for = |id: &str| settings.models.get(id).cloned().unwrap_or_default();
     let recipe = recipe.canonical().0;
 
@@ -234,8 +233,8 @@ pub async fn assistant_request(
     };
 
     // 1. Claude plans. Without a Claude key the instruction goes straight to the image model.
-    let plan = match &claude_key {
-        Some(key) => {
+    let plan = match &claude_bin {
+        Some(bin) => {
             let (p, r) = (proxy.clone(), recipe.clone());
             let photo = blocking(move || {
                 let rgba = pipeline::render_raster(&p, &r, |_, _| true).ok_or("Đã huỷ.")?;
@@ -252,7 +251,10 @@ pub async fn assistant_request(
                 has_mask: mask.is_some(),
                 image_provider: provider_key.as_ref().map(|_| spec.label),
             };
-            Some(claude::plan(key, &model_for("claude"), &input, recipe.seed).await.map_err(err)?)
+            let line = claude_code::build_input(&input);
+            let (bin, token, model, instr, seed) =
+                (bin.clone(), claude_token.clone(), model_for("claude"), instruction.clone(), recipe.seed);
+            Some(blocking(move || claude_code::plan(&bin, &token, &model, &line, &instr, seed).map_err(err)).await?)
         }
         None => None,
     };
@@ -262,7 +264,7 @@ pub async fn assistant_request(
         None => (
             claude::Kind::Generate,
             format!(
-                "Chưa có khoá Claude nên yêu cầu được gửi thẳng tới {}. Nhập khoá Claude trong Cài đặt để có kế hoạch chỉnh sửa đầy đủ.",
+                "Chưa có Claude Code nên yêu cầu được gửi thẳng tới {}. Cài Claude Code để có kế hoạch chỉnh sửa đầy đủ.",
                 spec.label
             ),
             instruction.clone(),
