@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AdjustmentsPanel } from "./components/AdjustmentsPanel";
-import { AssistantPanel, type AssistantOutcome } from "./components/AssistantPanel";
+import { AssistantPanel, type ChatTurn } from "./components/AssistantPanel";
 import { EmptyState } from "./components/EmptyState";
 import { ExportDialog } from "./components/ExportDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -25,7 +25,11 @@ import type {
   PreviewFrame,
   Recipe,
   RuntimeProfile,
+  Turn,
 } from "./lib/types";
+
+/** How many earlier messages go back to Claude with a new one (the director keeps the same limit). */
+const HISTORY_TURNS = 12;
 
 const UPLOAD_PREF_KEY = "pixelift.allowUpload";
 // Path the browser mock understands as "the built-in sample photo".
@@ -100,7 +104,21 @@ export function App() {
   const [original, setOriginal] = useState<PreviewFrame | null>(null);
   const [opening, setOpening] = useState(false);
   const [plan, setPlan] = useState<PlanInfo | null>(null);
-  const [outcome, setOutcome] = useState<AssistantOutcome | null>(null);
+  // The conversation with the assistant about the open photo; a new photo starts a new one.
+  const [thread, setThreadState] = useState<ChatTurn[]>([]);
+  const threadRef = useRef<ChatTurn[]>([]);
+  const turnId = useRef(0);
+  const setThread = useCallback((next: ChatTurn[]) => {
+    threadRef.current = next;
+    setThreadState(next);
+  }, []);
+  const addTurn = useCallback(
+    (turn: Omit<ChatTurn, "id">) => {
+      turnId.current += 1;
+      setThread([...threadRef.current, { ...turn, id: turnId.current }]);
+    },
+    [setThread],
+  );
   const [layer, setLayer] = useState<Placement | null>(null);
   const [stage, setStage] = useState<string | null>(null);
   const history = useHistory();
@@ -188,7 +206,7 @@ export function App() {
         setDoc({ id: docCounter.current, info, baseNonce: 0 });
         history.reset(defaultRecipe(schema));
         setPlan(null);
-        setOutcome(null);
+        setThread([]);
         setLayer(null);
         setBrushOn(false);
         setBrushErase(false);
@@ -309,6 +327,13 @@ export function App() {
       const current = recipeRef.current;
       if (!backend || !d || !current) return;
       history.commit();
+      // What Claude reads back: the answered messages so far, without notes and failures.
+      const earlier: Turn[] = threadRef.current
+        .filter((t) => (t.role === "user" || t.role === "assistant") && !t.error)
+        .slice(-HISTORY_TURNS)
+        .map((t) => ({ role: t.role as Turn["role"], text: t.text }));
+      const masked = mask !== null && maskPct > 0;
+      addTurn({ role: "user", text: instruction, refs: referencePaths, masked });
       setAssistantBusy(true);
       setStage(null);
       setBrushOn(false);
@@ -318,18 +343,20 @@ export function App() {
             instruction,
             reference_paths: referencePaths,
             mask_png_base64: mask ? maskToPngBase64(mask) : null,
+            history: earlier,
           },
           current,
         );
         // The user opened another image meanwhile: the answer no longer applies.
         if (docRef.current?.id !== d.id) return;
-        setOutcome({
+        addTurn({
+          role: "assistant",
+          text: result.message,
+          asks: result.asks,
           kind: result.kind,
-          message: result.message,
           provider: result.provider,
           model: result.model,
           changed_area_pct: result.changed_area_pct,
-          needs_models: result.needs_models,
           device: result.device,
         });
         // Any change to the base ends the last insert's editability; a new insert brings its own.
@@ -337,13 +364,15 @@ export function App() {
         if (result.info) replaceBase(d.id, result.info);
         if (result.plan) applyPlan(result.plan);
       } catch (e) {
-        fail(e);
+        // The failure belongs to the conversation, where "Thử lại" can resend the message.
+        if (docRef.current?.id === d.id) addTurn({ role: "assistant", text: errorMessage(e), error: true });
+        else fail(e);
       } finally {
         setAssistantBusy(false);
         setStage(null);
       }
     },
-    [backend, history, mask, replaceBase, applyPlan, fail],
+    [backend, history, mask, maskPct, addTurn, replaceBase, applyPlan, fail],
   );
 
   const runAiUndo = useCallback(async () => {
@@ -354,15 +383,14 @@ export function App() {
       const info = await backend.aiUndo();
       if (docRef.current?.id !== d.id) return;
       replaceBase(d.id, info);
-      setOutcome(null);
       setLayer(null);
-      push("info", "Đã hoàn tác lần chỉnh sửa AI gần nhất.");
+      addTurn({ role: "note", text: "Đã hoàn tác lần chỉnh sửa AI gần nhất." });
     } catch (e) {
       fail(e);
     } finally {
       setAiUndoBusy(false);
     }
-  }, [backend, replaceBase, push, fail]);
+  }, [backend, replaceBase, addTurn, fail]);
 
   // Moving the inserted subject: the newest placement wins, older ones are skipped.
   const pendingPlacement = useRef<Placement | null>(null);
@@ -402,27 +430,24 @@ export function App() {
     setRemoveBusy(true);
     setStage(null);
     setBrushOn(false);
+    // Part of the conversation too, so a follow-up ("bóng vẫn còn") has its context.
+    addTurn({ role: "user", text: "Xoá vật trong vùng đã tô.", masked: true, local: true });
     try {
       const result = await backend.removePainted(png);
       if (docRef.current?.id !== d.id) return;
       replaceBase(d.id, result.info);
       setLayer(null);
-      setOutcome({
-        kind: "local",
-        message: result.message,
-        provider: null,
-        model: null,
-        changed_area_pct: null,
-        needs_models: [],
-        device: null,
-      });
+      addTurn({ role: "assistant", text: result.message, kind: "local", ranLocally: true });
     } catch (e) {
-      fail(e);
+      if (docRef.current?.id === d.id) {
+        const text = errorMessage(e);
+        addTurn({ role: "assistant", text, error: true, asks: /model/i.test(text) ? ["models"] : [] });
+      } else fail(e);
     } finally {
       setRemoveBusy(false);
       setStage(null);
     }
-  }, [backend, mask, replaceBase, fail]);
+  }, [backend, mask, addTurn, replaceBase, fail]);
 
   const pickReference = useCallback(async (): Promise<string | null> => {
     if (!backend) return null;
@@ -630,7 +655,7 @@ export function App() {
             assistantBusy={assistantBusy}
             autoBusy={autoBusy}
             aiUndoBusy={aiUndoBusy}
-            outcome={outcome}
+            thread={thread}
             stage={stage}
             layer={layer}
             layerBusy={layerBusy}
@@ -647,6 +672,7 @@ export function App() {
             onPlaceLayer={(pl) => void placeLayer(pl)}
             onRemovePainted={() => void removePainted()}
             onRun={(text, refs) => void runAssistant(text, refs)}
+            onClearThread={() => setThread([])}
             onAuto={() => void runAuto()}
             onAiUndo={() => void runAiUndo()}
             onPickReference={pickReference}

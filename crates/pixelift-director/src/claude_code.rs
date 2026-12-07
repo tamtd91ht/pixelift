@@ -512,6 +512,7 @@ mod tests {
             has_mask: false,
             image_provider: None,
             local_models: &[],
+            history: &[],
         };
         let line = build_input(&input);
         assert!(line.ends_with('\n') && line.matches('\n').count() == 1);

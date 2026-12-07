@@ -827,6 +827,7 @@ export function createMockBackend(): Backend {
             needs_models: [],
             layer: null,
             device: null,
+            asks: [],
           };
         }
         const plan = autoPlan(measure(d.base), recipe.seed);
@@ -858,10 +859,30 @@ export function createMockBackend(): Backend {
           needs_models: [],
           layer: null,
           device: null,
+          asks: [],
         };
       }
 
-      if (/xoá|xóa|ghép|nền/i.test(wish)) {
+      // Like Claude: an insert or a new background needs a photo to take it from.
+      const wantsPhoto = /ghép|thay nền|đổi nền|phông/i.test(wish) && !/làm mờ|xoá nền|xóa nền|trong suốt/i.test(wish);
+      if (wantsPhoto && request.reference_paths.length === 0) {
+        return {
+          kind: "none",
+          message:
+            "(Giả lập) Tôi cần một ảnh để lấy nội dung từ đó. Bạn chọn ảnh mẫu (ví dụ một phông nền hay ảnh có người cần ghép), tôi sẽ làm ngay trên máy.",
+          plan: null,
+          info: null,
+          provider: null,
+          model: null,
+          changed_area_pct: null,
+          needs_models: [],
+          layer: null,
+          device: null,
+          asks: ["reference_image"],
+        };
+      }
+
+      if (/xoá|xóa|ghép|nền|phông/i.test(wish) || request.reference_paths.length > 0) {
         const isInsert = /ghép/i.test(wish);
         const missing = MOCK_MODELS.filter((m) => !installed.has(m.id) && (m.id === "matting" || /xoá|xóa/i.test(wish))).map(
           (m) => m.id,
@@ -878,6 +899,7 @@ export function createMockBackend(): Backend {
             needs_models: missing,
             layer: null,
             device: null,
+            asks: ["models"],
           };
         }
         for (const stage of ["Claude đang xem ảnh…", "Đang tách chủ thể…", "Đang dựng lại vùng…"]) {
@@ -889,7 +911,9 @@ export function createMockBackend(): Backend {
         d.base = gen.image;
         return {
           kind: "local",
-          message: isInsert
+          message: !/xoá|xóa|ghép|nền|phông/i.test(wish)
+            ? `(Giả lập) Đã dùng ảnh bạn gửi${request.history.length > 0 ? " cho việc đã bàn ở trên" : ""}.`
+            : isInsert
             ? "(Giả lập) Đã ghép chủ thể ở ảnh tham chiếu vào bên trái, khớp ánh sáng và thêm bóng đổ."
             : `(Giả lập) Đã thực hiện "${wish}" bằng model trên máy.`,
           plan: null,
@@ -900,13 +924,14 @@ export function createMockBackend(): Backend {
           needs_models: [],
           layer: isInsert ? { ...DEFAULT_PLACEMENT, x: 0.28 } : null,
           device: "CPU",
+          asks: [],
         };
       }
 
       if (!hasImage) {
         return {
           kind: "none",
-          message: "Yêu cầu này cần vẽ lại một phần ảnh nhưng chưa có khoá cho model sinh ảnh. Hãy thêm khoá trong Cài đặt.",
+          message: "(Giả lập) Chưa có khoá dịch vụ tạo ảnh nên phần vẽ nội dung mới chưa thực hiện. Có ảnh mẫu thì đính kèm để làm ngay trên máy, không cần khoá; hoặc nhập khoá trong Cài đặt.",
           plan: null,
           info: null,
           provider: null,
@@ -915,6 +940,7 @@ export function createMockBackend(): Backend {
           needs_models: [],
           layer: null,
           device: null,
+          asks: ["image_key"],
         };
       }
       const gen = await fakeGenerate(d.base, request.mask_png_base64, d.undo.length + 1);
@@ -936,6 +962,7 @@ export function createMockBackend(): Backend {
         needs_models: [],
         layer: null,
         device: null,
+        asks: [],
       };
     },
 

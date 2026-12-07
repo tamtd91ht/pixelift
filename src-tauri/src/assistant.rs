@@ -36,6 +36,9 @@ pub struct AssistantRequest {
     /// PNG at preview size; white = may change.
     #[serde(default)]
     mask_png_base64: Option<String>,
+    /// The conversation so far about this photo, oldest first (without this message).
+    #[serde(default)]
+    history: Vec<claude::Turn>,
 }
 
 #[derive(Serialize)]
@@ -53,6 +56,9 @@ pub struct AssistantResult {
     layer: Option<SubjectPlacement>,
     /// Where the local models ran ("CPU" or "DirectML").
     device: Option<String>,
+    /// What the reply asks the user for, so the UI can offer the action: "reference_image",
+    /// "painted_mask", "answer", "models" or "image_key".
+    asks: Vec<&'static str>,
 }
 
 fn rgba_of(r: &Raster) -> Result<Vec<u8>, String> {
@@ -266,6 +272,7 @@ pub async fn assistant_request(
                 has_mask: mask.is_some(),
                 image_provider: provider_key.as_ref().map(|_| spec.label),
                 local_models: &installed,
+                history: &request.history,
             };
             let line = claude_code::build_input(&input);
             let (bin, token, model, instr, seed) =
@@ -316,6 +323,13 @@ pub async fn assistant_request(
         needs_models: Vec::new(),
         layer: None,
         device: None,
+        asks: plan
+            .as_ref()
+            .map(|p| p.ask)
+            .filter(|a| *a != claude::Ask::None)
+            .map(|a| a.as_str())
+            .into_iter()
+            .collect(),
     };
 
     // 2. Local edit, done on this machine: the photo does not leave it.
@@ -324,6 +338,7 @@ pub async fn assistant_request(
         let missing = local::missing_for(&m, edit.action);
         if !missing.is_empty() {
             result.needs_models = missing.iter().map(|s| s.id.to_string()).collect();
+            result.asks.push("models");
             message += &format!("\n{}", local::needs_models_message(&missing));
             result.message = message.trim().to_string();
             return Ok(result);
@@ -392,11 +407,8 @@ pub async fn assistant_request(
             // Not an error: Claude's answer stands, with what can be done instead.
             // The adjustments of a "both" plan still apply.
             result.kind = if result.plan.is_some() { "adjust" } else { "none" };
-            message += &format!(
-                "
-{}",
-                no_image_key_message(spec.label)
-            );
+            result.asks.push("image_key");
+            message += &format!("\n{}", no_image_key_message(spec.label));
             result.message = message.trim().to_string();
             return Ok(result);
         };
@@ -442,15 +454,15 @@ pub async fn assistant_request(
     Ok(result)
 }
 
-/// Why a generative plan stopped, and what runs on this machine without any key.
+/// Why a generative plan stopped, and what can be done instead without any key.
 fn no_image_key_message(provider: &str) -> String {
-    let local = concat!(
-        "Phần này cần vẽ nội dung không có trong ảnh nào, việc chỉ model sinh ảnh trực tuyến làm được, ",
-        "nên chưa thực hiện. Không cần khoá, Pixelift làm được ngay trên máy: xoá vật hoặc người; ",
-        "ghép người hay vật từ một ảnh khác (bấm “Thêm” ở mục Ảnh tham chiếu); thay nền bằng nền của ",
-        "ảnh tham chiếu; làm mờ hoặc tách nền."
-    );
-    format!("{local} Nếu vẫn muốn vẽ nội dung mới, nhập khoá {provider} trong Cài đặt.")
+    format!(
+        "{}{provider} trong Cài đặt.",
+        concat!(
+            "Chưa có khoá dịch vụ tạo ảnh nên phần vẽ nội dung mới chưa thực hiện. Có ảnh mẫu thì ",
+            "đính kèm để làm ngay trên máy, không cần khoá; hoặc nhập khoá "
+        )
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -527,10 +539,9 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_image_key_points_at_what_runs_on_this_machine() {
+    fn a_missing_image_key_says_what_to_do_instead() {
         let m = no_image_key_message("Google Gemini");
-        assert!(m.contains("Ảnh tham chiếu") && m.contains("xoá vật") && m.contains("Google Gemini"), "{m}");
-        assert!(!m.contains("(ghép, thêm, xoá, đổi nền)"), "removal no longer needs a key");
+        assert!(m.contains("đính kèm") && m.contains("trên máy") && m.contains("Google Gemini"), "{m}");
         assert!(!m.contains("  ") && !m.contains('\n'), "one clean paragraph: {m:?}");
     }
 }

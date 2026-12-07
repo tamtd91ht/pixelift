@@ -43,6 +43,10 @@ pub enum Error {
         "Máy đang thiếu bộ nhớ: {label} cần khoảng {need:.1} GB trống nhưng chỉ còn {free:.1} GB. Hãy đóng bớt ứng dụng (trình duyệt, IDE) rồi thử lại; ảnh của bạn vẫn nguyên."
     )]
     Memory { label: &'static str, need: f32, free: f32 },
+    #[error(
+        "Máy hết bộ nhớ giữa chừng khi chạy {0}. Hãy đóng bớt ứng dụng (trình duyệt, IDE) rồi thử lại; ảnh của bạn vẫn nguyên."
+    )]
+    OutOfMemory(&'static str),
     #[error("{0}")]
     Engine(#[from] pixelift_core::Error),
     #[error("Không ghi được tệp model: {0}")]
@@ -116,6 +120,13 @@ fn available_commit() -> Option<u64> {
 #[cfg(not(windows))]
 fn available_commit() -> Option<u64> {
     None
+}
+
+/// ONNX Runtime reports a failed allocation as a runtime error ("bad allocation" from
+/// `std::bad_alloc` on Windows, "Failed to allocate memory" from its own allocators).
+fn out_of_memory(e: &Error) -> bool {
+    matches!(e, Error::Runtime(_, m)
+        if m.contains("bad allocation") || m.contains("bad_alloc") || m.contains("Failed to allocate memory"))
 }
 
 /// With `PIXELIFT_MODEL_LOG` set, sessions and timings are written to stderr.
@@ -362,6 +373,18 @@ impl Models {
         };
         match first {
             Ok(v) => Ok(v),
+            // Memory ran short in the middle of a run (other apps grew meanwhile): free every
+            // loaded session and try once more before telling the user.
+            Err(e) if out_of_memory(&e) => {
+                trace(&format!("{}: out of memory, retrying with fresh sessions: {e}", spec.id));
+                loaded.clear();
+                let mut fresh = self.open(spec, false)?;
+                let device = fresh.device;
+                let out = f(&mut fresh.session)
+                    .map_err(|e| if out_of_memory(&e) { Error::OutOfMemory(spec.label) } else { e })?;
+                loaded.insert(spec.id, fresh);
+                Ok((out, device))
+            }
             Err(e) => {
                 if loaded.get(spec.id).map(|l| l.device) != Some("DirectML") {
                     return Err(e);
@@ -471,6 +494,18 @@ mod tests {
             assert!(matches!(e, Error::Memory { .. }));
             assert!(e.to_string().contains("đóng bớt ứng dụng"), "{e}");
         }
+    }
+
+    #[test]
+    fn an_allocation_failure_mid_run_is_recognised() {
+        let label = registry::MATTING.label;
+        let ort = "Non-zero status code returned while running Mul node. Status Message: bad allocation";
+        assert!(out_of_memory(&Error::Runtime(label, ort.into())));
+        assert!(out_of_memory(&Error::Runtime(label, "Failed to allocate memory for requested buffer".into())));
+        assert!(!out_of_memory(&Error::Runtime(label, "Invalid input name".into())));
+        assert!(!out_of_memory(&Error::NotInstalled(label)));
+        let m = Error::OutOfMemory(label).to_string();
+        assert!(m.contains("hết bộ nhớ") && m.contains(label) && !m.contains("bad allocation"), "{m}");
     }
 
     #[test]

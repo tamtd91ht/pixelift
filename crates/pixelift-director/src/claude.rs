@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use pixelift_core::layer::Placement;
 use pixelift_core::ops;
 use pixelift_core::recipe::{Recipe, Step};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{Error, ImageBytes, Result};
@@ -20,6 +20,7 @@ const SYSTEM_PROMPT: &str = include_str!("../../../prompts/director-system.md");
 const REVIEW_PROMPT: &str = include_str!("../../../prompts/director-review.md");
 
 /// Everything Claude is shown for one request.
+#[derive(Clone, Copy)]
 pub struct PlanInput<'a> {
     pub instruction: &'a str,
     /// The photo as it currently looks, downscaled.
@@ -34,7 +35,44 @@ pub struct PlanInput<'a> {
     pub image_provider: Option<&'a str>,
     /// Which local models are installed ("matting", "inpaint").
     pub local_models: &'a [&'a str],
+    /// Earlier messages of this conversation about this photo, oldest first.
+    pub history: &'a [Turn],
 }
+
+/// One earlier message of the conversation: what the user asked or what the assistant answered.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Turn {
+    /// "user" or "assistant".
+    pub role: String,
+    pub text: String,
+}
+
+/// What Claude needs from the user before it can do what was asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    None,
+    /// A photo to take a person, object or background from.
+    ReferenceImage,
+    /// The area to change, painted with the brush.
+    PaintedMask,
+    /// A reply in words (a choice, a detail).
+    Answer,
+}
+
+impl Ask {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Ask::None => "none",
+            Ask::ReferenceImage => "reference_image",
+            Ask::PaintedMask => "painted_mask",
+            Ask::Answer => "answer",
+        }
+    }
+}
+
+/// Most earlier messages sent along, and most characters of each.
+const HISTORY_TURNS: usize = 12;
+const HISTORY_CHARS: usize = 1200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -84,6 +122,8 @@ pub struct Plan {
     pub has_steps: bool,
     /// The local edit, when `kind` is `local`.
     pub local: Option<LocalEdit>,
+    /// What Claude asked the user for, if anything.
+    pub ask: Ask,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,7 +189,7 @@ pub fn output_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["kind", "message", "summary", "cannot_fix", "steps", "generate_prompt", "local"],
+        "required": ["kind", "message", "summary", "cannot_fix", "steps", "generate_prompt", "local", "ask"],
         "properties": {
             "kind": {"type": "string", "enum": ["adjust", "generate", "both", "local", "none"]},
             "message": {"type": "string"},
@@ -178,7 +218,8 @@ pub fn output_schema() -> Value {
                 }
             },
             "generate_prompt": {"type": "string"},
-            "local": local_schema()
+            "local": local_schema(),
+            "ask": {"type": "string", "enum": ["none", "reference_image", "painted_mask", "answer"]}
         }
     })
 }
@@ -280,15 +321,39 @@ pub fn user_content(input: &PlanInput) -> Vec<Value> {
             .push(json!({"type": "text", "text": format!("Image {}: reference image supplied by the user.", i + 2)}));
         content.push(image_block(r));
     }
+    let earlier = conversation(input.history);
     content.push(json!({
         "type": "text",
         "text": format!(
-            "Measured facts:\n```json\n{}\n```\n\nThe user's instruction:\n<instruction>\n{}\n</instruction>\n\nAnswer with the plan in the required JSON structure.",
+            "Measured facts:\n```json\n{}\n```\n\n{earlier}The user's {}:\n<instruction>\n{}\n</instruction>\n\nAnswer with the plan in the required JSON structure.",
             serde_json::to_string_pretty(&facts).unwrap_or_default(),
+            if earlier.is_empty() { "instruction" } else { "new message" },
             input.instruction.trim()
         )
     }));
     content
+}
+
+/// Earlier messages as text for the prompt, most recent last; empty when there are none.
+/// The photo shown is always the current one: earlier messages may describe an older state.
+fn conversation(history: &[Turn]) -> String {
+    let recent = &history[history.len().saturating_sub(HISTORY_TURNS)..];
+    let lines: Vec<String> = recent
+        .iter()
+        .filter(|t| !t.text.trim().is_empty())
+        .map(|t| {
+            let who = if t.role == "assistant" { "You" } else { "User" };
+            let text: String = t.text.trim().chars().take(HISTORY_CHARS).collect();
+            format!("{who}: {text}")
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Earlier in this conversation about this photo (oldest first; image 1 shows the photo as it is now, after anything done since):\n<conversation>\n{}\n</conversation>\n\n",
+        lines.join("\n")
+    )
 }
 
 #[derive(Deserialize)]
@@ -327,6 +392,8 @@ struct RawPlan {
     generate_prompt: String,
     #[serde(default)]
     local: Option<RawLocal>,
+    #[serde(default)]
+    ask: String,
 }
 
 #[derive(Deserialize, Default, Clone, Copy)]
@@ -498,6 +565,12 @@ pub fn parse_plan(answer: &Value, instruction: &str, seed: u32, model: &str, ctx
         model: model.to_string(),
         has_steps,
         local,
+        ask: match raw.ask.as_str() {
+            "reference_image" => Ask::ReferenceImage,
+            "painted_mask" => Ask::PaintedMask,
+            "answer" => Ask::Answer,
+            _ => Ask::None,
+        },
     })
 }
 
@@ -594,6 +667,7 @@ mod tests {
             has_mask: false,
             image_provider: Some("gemini"),
             local_models: &["matting"],
+            history: &[],
         };
         let content = user_content(&input);
         assert_eq!(content.iter().filter(|c| c["type"] == "image").count(), 2);
@@ -601,6 +675,18 @@ mod tests {
         let last = content.last().expect("text")["text"].as_str().expect("str");
         assert!(last.contains("ghép thêm người") && last.contains("\"image_provider_configured\": \"gemini\""));
         assert!(last.contains("\"local_models_installed\""));
+        assert!(!last.contains("<conversation>"), "a first message has no history");
+
+        // A reply: the earlier messages come along, oldest first, and the new message is named so.
+        let history = vec![
+            Turn { role: "user".into(), text: "Thay nền bằng phông 20-11".into() },
+            Turn { role: "assistant".into(), text: "Bạn có ảnh phông nền không?".into() },
+        ];
+        let reply = PlanInput { instruction: "Đây là ảnh phông", history: &history, ..input };
+        let content = user_content(&reply);
+        let last = content.last().expect("text")["text"].as_str().expect("str");
+        let (u, a) = (last.find("User: Thay nền").expect("user"), last.find("You: Bạn có ảnh").expect("assistant"));
+        assert!(u < a && last.contains("new message") && last.contains("Đây là ảnh phông"));
         assert!(system_prompt().contains("\"white_balance\""));
         let schema = output_schema();
         assert_eq!(schema["additionalProperties"], false);
@@ -694,6 +780,12 @@ mod tests {
         let schema = output_schema();
         assert!(schema["properties"]["kind"]["enum"].as_array().is_some_and(|e| e.contains(&json!("local"))));
         assert!(schema["required"].as_array().is_some_and(|r| r.contains(&json!("local"))));
+        assert_eq!(schema["properties"]["ask"]["enum"][1], "reference_image");
+        assert!(schema["required"].as_array().is_some_and(|r| r.contains(&json!("ask"))));
+        let mut asking = remove.clone();
+        asking["ask"] = json!("reference_image");
+        assert_eq!(parse_plan(&asking, "x", 1, "", PlanContext::default()).expect("plan").ask, Ask::ReferenceImage);
+        assert_eq!(parse_plan(&remove, "x", 1, "", PlanContext::default()).expect("plan").ask, Ask::None);
         let local_schema = &schema["properties"]["local"];
         assert_eq!(local_schema["additionalProperties"], false);
         assert_eq!(local_schema["properties"]["placement"]["additionalProperties"], false);

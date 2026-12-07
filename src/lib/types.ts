@@ -131,7 +131,15 @@ export type AssistantRequest = {
   reference_paths: string[];
   /** PNG at preview pixel size; white = may change, black = keep. null = no mask. */
   mask_png_base64: string | null;
+  /** The conversation so far about this photo, oldest first, without this message. */
+  history: Turn[];
 };
+
+/** One message of the conversation with the assistant, as Claude reads it back. */
+export type Turn = { role: "user" | "assistant"; text: string };
+
+/** What a reply asks the user for; the UI offers the matching action. */
+export type AssistantAsk = "reference_image" | "painted_mask" | "answer" | "models" | "image_key";
 
 export type AssistantResult = {
   kind: "adjust" | "generate" | "both" | "local" | "none";
@@ -147,6 +155,8 @@ export type AssistantResult = {
   layer: Placement | null;
   /** Where the local models ran: "CPU" or "DirectML". */
   device: string | null;
+  /** What the reply asks the user for. */
+  asks: AssistantAsk[];
 };
 
 /** Where and how an inserted subject sits. Fractions are of the photo. */

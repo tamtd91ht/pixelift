@@ -16,6 +16,10 @@ Claude xem ảnh và lên kế hoạch, engine Rust thực hiện chính xác ng
   - Tô lên vật rồi bấm **Xoá vùng đã tô (trên máy)**: xoá không cần Claude, ảnh không rời máy.
   - Nội dung hoàn toàn mới (thêm một vật không có ở ảnh nào) dùng model tạo ảnh trực tuyến nếu
     có khoá; Pixelift chỉ ghép **vùng thay đổi** vào ảnh gốc, khớp màu và hạt.
+  - Trò chuyện qua lại: trợ lý nhớ các tin nhắn trước về ảnh đang mở, nên có thể trả lời "sang
+    trái chút", "đây là ảnh nền". Khi cần thêm gì (ảnh mẫu, vùng tô, một lựa chọn, model, khoá),
+    câu trả lời có nút làm ngay việc đó: chọn ảnh mẫu là trả lời luôn. "Bắt đầu lại" xoá cuộc trò
+    chuyện; mở ảnh khác bắt đầu cuộc mới.
 - **Tự động nâng cấp** (không cần mạng): sửa điểm đen/trắng, cân bằng trắng, nhiễu, độ nét ở mức
   vừa phải.
 - **Chỉnh tay**: phơi sáng, tương phản, vùng sáng/tối, cân bằng trắng, vibrance, khử nhiễu, làm

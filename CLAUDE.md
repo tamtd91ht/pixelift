@@ -14,7 +14,9 @@ and natural. The quality bar is `.claude/rules/natural-look.md`; every decision 
    the CLI's own login when no token is saved. This is the only way Pixelift talks to Claude:
    parametric **adjustments** (a recipe), a **local edit** (remove, insert from a reference photo,
    replace, blur or cut out the background, with boxes and a placement), and/or a **generative
-   edit** prompt.
+   edit** prompt. It is a conversation: the last 12 messages about the open photo go back with each
+   new one, and the plan's `ask` (reference_image, painted_mask, answer) becomes a button under the
+   reply; the app adds `models` and `image_key` when those are what is missing.
 3. Adjustments run locally in the Rust engine (linear light, deterministic, no GPU needed).
 4. A local edit runs on this machine with the models in `pixelift-models` (downloaded once from
    Settings). Removal: matte the object in the box, add its cast shadow, MI-GAN fills a guide, then
@@ -97,7 +99,7 @@ run live on 2026-12-07 (Claude Code 2.1.337, setup-token, claude-opus-5-5): conn
 "tăng sáng" plan from the installed app. Local edits were run live from the installed app the
 same day: Claude planned a removal (beach seaweed, about 50 s on T0 CPU) and an insert from a
 reference photo with one review round (about 64 s), and `place_layer` moved the subject in about
-2 s. Results were checked whole and at 100%. Known weak spot: the contact shadow on grass is faint. The image providers are written from the documentation
+2 s. Results were checked whole and at 100%. Known weak spot: the contact shadow on grass is faint. The conversation (history and `ask`) was run live the same day: a background request with no photo got a pick-a-photo answer, the follow-up with a photo replaced the background on this machine, and "làm mờ nền mới đó" was understood from the history. Matting keeps only the main subject: on an old portrait it dropped a side table and the chair legs. The image providers are written from the documentation
 with offline request/response tests but have not been run against the live services (no keys on
 the build machine). The first real call with each provider is the real test; fix the contract in `.claude/reference/provider-apis.md`
 if a service disagrees.
