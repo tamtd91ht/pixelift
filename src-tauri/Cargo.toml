@@ -22,6 +22,11 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 keyring = { version = "3", features = ["windows-native"] }
 base64 = "0.22"
+# Not used in code. ort-sys's build script copies DirectML.dll into target/<profile>/, and
+# tauri.conf.json bundles that file. Because ort-sys declares `links`, listing it directly makes
+# Cargo finish its build script before ours, where tauri_build checks that resources exist.
+# Without this, a first build on a clean machine fails. Keep the version equal to the one ort uses.
+ort-sys = { version = "=2.0.0-rc.15", default-features = false }
 
 [lints]
 workspace = true
